@@ -36,6 +36,7 @@ namespace BallKick.Game
         public LoadoutProgression Progression { get; private set; }
         public RoomDefinition CurrentRoom { get; private set; }
         public string ActiveModifierPreset { get; private set; } = "plain";
+        public float DamageScale { get; set; } = 1.0f;
         public int CurrentRoomIndex { get; private set; }
         public bool ReduceMotion { get; set; }
         public bool IsCharging { get; private set; }
@@ -274,7 +275,7 @@ namespace BallKick.Game
             if (_shockwaveRing == null) return;
             _shockwaveRing.SetActive(true);
             _shockwaveRing.transform.localPosition = new Vector3(pos.x, Mathf.Max(0.12f, pos.y), pos.z);
-            _shockwaveMaxDiameter = Mathf.Max(3.0f, radiusMeters * 2.0f);
+            _shockwaveMaxDiameter = Mathf.Max(0.8f, radiusMeters * 2.0f);
             _shockwaveTimer = _shockwaveDuration;
             _shockwaveRing.transform.localScale = new Vector3(0.4f, 0.08f, 0.4f);
         }
@@ -290,6 +291,7 @@ namespace BallKick.Game
             World.BallConfig.MinLaunchSpeedMps = 5.5f;
             World.BallConfig.MaxLaunchSpeedMps = 21.0f;
             World.BallConfig.AirDrag = 0.16f;
+            World.DamageScale = Mathf.Clamp(DamageScale, 0.25f, 2.0f);
         }
 
         public void LoadRoom(int roomIndex, TrialMode mode)
@@ -907,7 +909,7 @@ namespace BallKick.Game
                 pointerUp |= true;
             }
 
-            if (pointerDown && !_pointerCharging)
+            if (pointerDown && !_pointerCharging && !IsPointerOverOverlay(pointerPos))
             {
                 _pointerCharging = true;
                 _dragStartScreen = pointerPos;
@@ -1309,6 +1311,20 @@ namespace BallKick.Game
 
         private static Vector3 ToUnity(SimVec3 v) => new Vector3(v.X, v.Y, v.Z);
 
+        private bool IsPointerOverOverlay(Vector2 screenPos)
+        {
+            Vector2 guiPos = new Vector2(screenPos.x, Screen.height - screenPos.y);
+            // Left ledger + modifier bar + damage slider panel.
+            if (new Rect(12, 12, 298, 206).Contains(guiPos)) return true;
+            // Top-center room/mode switcher.
+            float rw = 468f;
+            float rx = (Screen.width - rw) * 0.5f;
+            if (new Rect(rx - 4, 12, rw + 8, 72).Contains(guiPos)) return true;
+            // Top-right timer/controls.
+            if (new Rect(Screen.width - 250, 12, 238, 94).Contains(guiPos)) return true;
+            return false;
+        }
+
         private void EnsureGuiStyles()
         {
             if (_whiteTex == null)
@@ -1392,6 +1408,20 @@ namespace BallKick.Game
                 {
                     SetModifierPreset(presets[m]);
                 }
+            }
+
+            // Damage / blast scale slider.
+            DrawRect(new Rect(16, 168, 290, 44), Palette.HudPanelBg);
+            float baseBlastM = Modifiers.ComputeEffectiveParams(true).ExplosiveRadiusCm / 100f;
+            string sliderLabel = baseBlastM > 0f
+                ? $"Damage: {DamageScale:0.00}x  (Blast {(baseBlastM * DamageScale):0.0}m)"
+                : $"Damage / Impact Scale: {DamageScale:0.00}x";
+            GUI.Label(new Rect(24, 171, 274, 18), sliderLabel, _receiptStyle);
+            float newScale = GUI.HorizontalSlider(new Rect(24, 192, 274, 16), DamageScale, 0.25f, 2.0f);
+            if (!Mathf.Approximately(newScale, DamageScale))
+            {
+                DamageScale = Mathf.Round(newScale * 20f) / 20f;
+                if (World != null) World.DamageScale = DamageScale;
             }
 
             // Top-right timer & controls.

@@ -72,8 +72,8 @@ namespace BallKick.SimCore.Modifiers
         public static BallModifierConfig CreateExplosiveRelease() => new BallModifierConfig(
             "explosive_release", "Explosive Release",
             speedMultiplierPct: 105, dragMultiplierPct: 100, massMultiplierPct: 120,
-            knockbackMultiplierPct: 150, explosiveRadiusCm: 280, explosiveImpulsePct: 180,
-            fuseBounces: 2, maxChainDepth: 4,
+            knockbackMultiplierPct: 150, explosiveRadiusCm: 165, explosiveImpulsePct: 130,
+            fuseBounces: 2, maxChainDepth: 0,
             sfxTag: "sfx_blast_cartoon_puff", assetKey: "ball.rim.explosive");
     }
 

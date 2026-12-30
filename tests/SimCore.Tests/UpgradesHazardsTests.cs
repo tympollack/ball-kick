@@ -162,18 +162,22 @@ public sealed class UpgradesHazardsTests
     }
 
     [Fact]
-    public void ExplosiveBallDetonatesInWorldAndShattersMultipleNearbyProps()
+    public void ExplosiveBallDetonatesInWorldAndRespectsDamageScaleSlider()
     {
-        var w = Simulation.SimulationWorld.CreateLivingRoomDemo();
-        w.ActiveModifiers.AddModifier(BallModifierConfig.CreateExplosiveRelease());
+        var baseWorld = Simulation.SimulationWorld.CreateLivingRoomDemo();
+        baseWorld.ActiveModifiers.AddModifier(BallModifierConfig.CreateExplosiveRelease());
+        baseWorld.ApplyKick(new Commands.KickCommand(new SimVec3(0f, 0.28f, 1f), 0.9f, SimVec3.Zero, 0, 1));
+        baseWorld.StepTicks(90);
+        var baseEvents = baseWorld.DrainEvents();
+        Assert.Contains(baseEvents, e => e.Type == Simulation.SimEventType.ExplosionDetonated);
+        Assert.True(baseWorld.GetShatteredCount() < baseWorld.CaptureSnapshot().BreakableTotalCount, "Default 1.0x explosive shot should not clear the whole room");
 
-        // Aim at coffee table center; blast radius 2.8m should shatter multiple props at once.
-        w.ApplyKick(new Commands.KickCommand(new SimVec3(0f, 0.28f, 1f), 0.9f, SimVec3.Zero, 0, 1));
-        w.StepTicks(90);
-        var events = w.DrainEvents();
-
-        Assert.Contains(events, e => e.Type == Simulation.SimEventType.ExplosionDetonated);
-        Assert.True(w.GetShatteredCount() >= 3, $"Expected explosive blast to shatter >= 3 props, got {w.GetShatteredCount()}");
+        var highWorld = Simulation.SimulationWorld.CreateLivingRoomDemo();
+        highWorld.ActiveModifiers.AddModifier(BallModifierConfig.CreateExplosiveRelease());
+        highWorld.DamageScale = 1.8f;
+        highWorld.ApplyKick(new Commands.KickCommand(new SimVec3(0f, 0.28f, 1f), 0.9f, SimVec3.Zero, 0, 1));
+        highWorld.StepTicks(90);
+        Assert.True(highWorld.GetShatteredCount() >= baseWorld.GetShatteredCount() + 1, "Higher DamageScale should shatter more nearby props");
     }
 
     [Fact]

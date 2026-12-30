@@ -37,6 +37,7 @@ namespace BallKick.SimCore.Simulation
         public SurfaceMaterialMatrix Materials { get; }
         public BallPhysicsConfig BallConfig { get; }
         public BallModifierPipeline ActiveModifiers { get; } = new BallModifierPipeline();
+        public float DamageScale { get; set; } = 1.0f;
         public RoomBounds Bounds { get; }
         public SimVec3 TeePosition { get; }
         public float RoundDurationSeconds { get; }
@@ -474,11 +475,12 @@ namespace BallKick.SimCore.Simulation
                 float totalSpeed = vel.Magnitude;
                 var mat = Materials.Get(prop.MaterialId);
 
-                // Armored heavy kicks lower effective break threshold and resist deflection.
+                // Armored heavy kicks and DamageScale lower effective break threshold and boost impact.
+                float damageScale = SimVec3.ClampFloat(DamageScale, 0.25f, 2.0f);
                 float armorFactor = modParams.MassMultiplierPct > 100 ? (modParams.MassMultiplierPct / 130f) : 1.0f;
-                float effectiveSpeed = totalSpeed * (modParams.KnockbackMultiplierPct / 100f);
+                float effectiveSpeed = totalSpeed * (modParams.KnockbackMultiplierPct / 100f) * damageScale;
                 float baseBreakSpeed = prop.BreakSpeedMps ?? mat.ShatterSpeedMps;
-                float breakSpeed = baseBreakSpeed / armorFactor;
+                float breakSpeed = baseBreakSpeed / (armorFactor * damageScale);
                 bool isBrittle = mat.Id == "glass" || mat.Id == "ceramic" || mat.Id == "porcelain" || mat.Id == "plastic";
 
                 if (prop.IsBreakable && (totalSpeed >= breakSpeed || effectiveSpeed >= baseBreakSpeed * 1.15f))
@@ -567,8 +569,9 @@ namespace BallKick.SimCore.Simulation
 
         private void TriggerExplosion(SimVec3 origin, EffectiveBallParams modParams)
         {
-            float radiusM = modParams.ExplosiveRadiusCm / 100f;
-            float baseImpulse = 16f * (modParams.ExplosiveImpulsePct / 100f);
+            float damageScale = SimVec3.ClampFloat(DamageScale, 0.25f, 2.0f);
+            float radiusM = (modParams.ExplosiveRadiusCm / 100f) * damageScale;
+            float baseImpulse = 16f * (modParams.ExplosiveImpulsePct / 100f) * damageScale;
             Emit(SimEventType.ExplosionDetonated, null, origin, radiusM, ComboMultiplier, 0, _activeKickId);
 
             var nodes = new List<ExplosiveHazardNode>();

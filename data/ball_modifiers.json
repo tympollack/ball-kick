@@ -45,10 +45,10 @@
       "knockbackMultiplierPct": 150,
       "pierceCount": 0,
       "pierceSpeedRetentionPct": 100,
-      "explosiveRadiusCm": 280,
-      "explosiveImpulsePct": 180,
+      "explosiveRadiusCm": 165,
+      "explosiveImpulsePct": 130,
       "fuseBounces": 2,
-      "maxChainDepth": 4,
+      "maxChainDepth": 0,
       "sfxTag": "sfx_blast_cartoon_puff",
       "assetKey": "ball.rim.explosive"
     }
