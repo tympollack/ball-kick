@@ -35,6 +35,25 @@ namespace BallKick.Game
         public static readonly Color HudSuccessGreen  = Hex("#4ADE80");
         public static readonly Color HudDangerRed     = Hex("#F87171");
 
+        // Backyard Fence theme
+        public static readonly Color TurfGreen        = Hex("#538443");
+        public static readonly Color FenceCedar       = Hex("#A6754A");
+        public static readonly Color SkyDaylight      = Hex("#8CC8E8");
+        public static readonly Color FlamingoPink     = Hex("#F4629B");
+        public static readonly Color GnomeRed         = Hex("#C93D38");
+        public static readonly Color GrillCharcoal    = Hex("#2C2F33");
+        public static readonly Color BirdbathStone    = Hex("#B5B2A8");
+        public static readonly Color MailboxNavy      = Hex("#2F486E");
+
+        // Suburban Garage theme
+        public static readonly Color GarageConcrete   = Hex("#6A6D72");
+        public static readonly Color GarageBrick      = Hex("#9A5543");
+        public static readonly Color GarageCeiling    = Hex("#4B4F55");
+        public static readonly Color ToolboxRed       = Hex("#C9322C");
+        public static readonly Color ConeOrange       = Hex("#F27024");
+        public static readonly Color PaintCanTeal     = Hex("#2FA4A9");
+        public static readonly Color BoomboxGraphite  = Hex("#363940");
+
         private static Color Hex(string hex, float alpha = 1f)
         {
             if (ColorUtility.TryParseHtmlString(hex, out Color c))
