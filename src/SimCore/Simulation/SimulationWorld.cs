@@ -51,6 +51,7 @@ namespace BallKick.SimCore.Simulation
         private readonly bool[] _shattered;
         private readonly List<SimEvent> _pendingEvents = new List<SimEvent>();
         private BallState _ball;
+        private long _activeKickId;
         private readonly int _initialSeed;
         private readonly int _breakableTotal;
 
@@ -155,6 +156,7 @@ namespace BallKick.SimCore.Simulation
             ComboMultiplier = 0;
             PeakComboMultiplier = 0;
             KicksTaken = 0;
+            _activeKickId = 0;
             TimeRemainingSeconds = RoundDurationSeconds;
             _ball = new BallState(TeePosition, SimVec3.Zero, SimVec3.Zero, false, 0f, 0f);
         }
@@ -194,10 +196,11 @@ namespace BallKick.SimCore.Simulation
             SimVec3 launchVel = BallPhysicsModel.ComputeLaunchVelocity(command, BallConfig);
             SimVec3 spin = command.SpinVec * 8.0f;
             _ball = new BallState(TeePosition, launchVel, spin, true, 0f, 0f);
+            _activeKickId = command.KickId;
             KicksTaken += 1;
             ComboMultiplier = 0;
 
-            Emit(SimEventType.KickLaunched, null, TeePosition, launchVel.Magnitude, 0, 0);
+            Emit(SimEventType.KickLaunched, null, TeePosition, launchVel.Magnitude, 0, 0, command.KickId);
             return true;
         }
 
@@ -457,7 +460,8 @@ namespace BallKick.SimCore.Simulation
                 float totalSpeed = vel.Magnitude;
                 var mat = Materials.Get(prop.MaterialId);
 
-                if (prop.IsBreakable && totalSpeed >= mat.ShatterSpeedMps)
+                float breakSpeed = prop.BreakSpeedMps ?? mat.ShatterSpeedMps;
+                if (prop.IsBreakable && totalSpeed >= breakSpeed)
                 {
                     _shattered[i] = true;
                     ComboMultiplier += 1;
@@ -476,7 +480,7 @@ namespace BallKick.SimCore.Simulation
                         pos = closest + (normal * (r + 0.01f));
                     }
 
-                    Emit(SimEventType.PropShattered, prop.PropId, prop.Center, totalSpeed, ComboMultiplier, costDelta);
+                    Emit(SimEventType.PropShattered, prop.PropId, prop.Center, totalSpeed, ComboMultiplier, costDelta, _activeKickId);
 
                     if (RunState == RunState.Running && GetShatteredCount() >= _breakableTotal)
                     {
@@ -540,9 +544,10 @@ namespace BallKick.SimCore.Simulation
             SimVec3 pos,
             float impactSpeed,
             int combo,
-            int costDelta)
+            int costDelta,
+            long kickId = 0)
         {
-            _pendingEvents.Add(new SimEvent(Clock.TickCount, type, propId, pos, impactSpeed, combo, costDelta));
+            _pendingEvents.Add(new SimEvent(Clock.TickCount, type, propId, pos, impactSpeed, combo, costDelta, kickId));
         }
     }
 }

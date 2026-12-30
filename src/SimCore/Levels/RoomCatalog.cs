@@ -91,7 +91,7 @@ namespace BallKick.SimCore.Levels
                 new PropDefinition("by_ceramic_planter", "Terracotta Planter", "ceramic", new SimVec3(-2.1f, 0.45f, 4.9f), new SimVec3(0.42f, 0.45f, 0.42f), 6400, isBreakable: true),
                 new PropDefinition("by_greenhouse_pane", "Greenhouse Window Pane", "glass", new SimVec3(-0.1f, 1.35f, 6.45f), new SimVec3(1.25f, 0.85f, 0.12f), 18000, isBreakable: true),
                 new PropDefinition("by_birdbath", "Stone Birdbath", "ceramic", new SimVec3(2.15f, 0.62f, 5.95f), new SimVec3(0.48f, 0.62f, 0.48f), 14000, isBreakable: true),
-                new PropDefinition("by_mailbox", "Curbside Tin Mailbox", "metal", new SimVec3(-2.8f, 0.92f, 3.2f), new SimVec3(0.3f, 0.48f, 0.45f), 9500, isBreakable: true),
+                new PropDefinition("by_mailbox", "Curbside Tin Mailbox", "metal", new SimVec3(-2.8f, 0.92f, 3.2f), new SimVec3(0.3f, 0.48f, 0.45f), 9500, isBreakable: true, breakSpeedMps: 5.2f),
             });
 
         public static RoomDefinition CreateSuburbanGarage() => new RoomDefinition(
@@ -105,9 +105,9 @@ namespace BallKick.SimCore.Levels
             par: new TrialParConfig(goldTimeSeconds: 17f, silverTimeSeconds: 29f, bronzeTimeSeconds: 42f, goldDamageUsd: 2100, silverDamageUsd: 1300, bronzeDamageUsd: 700),
             props: new[]
             {
-                new PropDefinition("gr_paint_can_stack", "Stacked Paint Cans", "metal", new SimVec3(-1.3f, 0.48f, 3.4f), new SimVec3(0.38f, 0.48f, 0.38f), 9600, isBreakable: true),
+                new PropDefinition("gr_paint_can_stack", "Stacked Paint Cans", "metal", new SimVec3(-1.3f, 0.48f, 3.4f), new SimVec3(0.38f, 0.48f, 0.38f), 9600, isBreakable: true, breakSpeedMps: 3.8f),
                 new PropDefinition("gr_traffic_cone", "Borrowed Traffic Cone", "plastic", new SimVec3(0.35f, 0.42f, 2.85f), new SimVec3(0.28f, 0.42f, 0.28f), 3200, isBreakable: true),
-                new PropDefinition("gr_toolbox_red", "Cantilever Red Toolbox", "metal", new SimVec3(2.05f, 0.45f, 3.95f), new SimVec3(0.45f, 0.45f, 0.32f), 15500, isBreakable: true),
+                new PropDefinition("gr_toolbox_red", "Cantilever Red Toolbox", "metal", new SimVec3(2.05f, 0.45f, 3.95f), new SimVec3(0.45f, 0.45f, 0.32f), 15500, isBreakable: true, breakSpeedMps: 5.9f),
                 new PropDefinition("gr_mason_jar_bolts", "Mason Jar of Loose Bolts", "glass", new SimVec3(-2.15f, 0.95f, 5.15f), new SimVec3(0.28f, 0.32f, 0.28f), 2800, isBreakable: true),
                 new PropDefinition("gr_windshield_spare", "Leaning Spare Windshield", "glass", new SimVec3(0.0f, 0.95f, 5.85f), new SimVec3(1.1f, 0.65f, 0.16f), 48000, isBreakable: true),
                 new PropDefinition("gr_window_bank", "Garage Clerestory Window", "glass", new SimVec3(0.0f, 2.25f, 6.4f), new SimVec3(1.65f, 0.42f, 0.12f), 26000, isBreakable: true),

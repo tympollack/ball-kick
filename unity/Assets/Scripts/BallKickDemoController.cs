@@ -51,6 +51,7 @@ namespace BallKick.Game
         private readonly List<GameObject> _arcDots = new List<GameObject>();
         private readonly List<ShardInstance> _shardPool = new List<ShardInstance>();
         private readonly List<Material> _runtimeMaterials = new List<Material>();
+        private readonly List<Material> _roomMaterials = new List<Material>();
         private readonly HoldAimKickBuilder _kickBuilder = new HoldAimKickBuilder(cancelThreshold: 0.08f, maxDragUnits: 165f);
 
         private Material _arcDotActiveMat;
@@ -59,7 +60,6 @@ namespace BallKick.Game
 
         private bool _mockModeEnabled;
         private string _activeRunId = string.Empty;
-        private long _lastKickId;
         private int _currentChainDepth;
         private TrialMode _selectedMode = TrialMode.ClearAllTargets;
 
@@ -89,7 +89,7 @@ namespace BallKick.Game
         {
             public GameObject Go;
             public Renderer Rend;
-            public string MaterialId;
+            public long BurstId;
             public Vector3 Velocity;
             public Vector3 AngularVel;
             public float LifeRemaining;
@@ -175,8 +175,21 @@ namespace BallKick.Game
             LoadRoom(0, _selectedMode);
         }
 
+        private void DisposeRoomMaterials()
+        {
+            for (int i = 0; i < _roomMaterials.Count; i++)
+            {
+                if (_roomMaterials[i] != null)
+                {
+                    Destroy(_roomMaterials[i]);
+                }
+            }
+            _roomMaterials.Clear();
+        }
+
         private void OnDestroy()
         {
+            DisposeRoomMaterials();
             for (int i = 0; i < _runtimeMaterials.Count; i++)
             {
                 if (_runtimeMaterials[i] != null)
@@ -205,6 +218,7 @@ namespace BallKick.Game
             {
                 Destroy(_roomContainer);
             }
+            DisposeRoomMaterials();
             _propObjects.Clear();
             _roomContainer = new GameObject($"Room_{CurrentRoom.RoomId}");
             _roomContainer.transform.SetParent(_worldRoot, false);
@@ -257,7 +271,7 @@ namespace BallKick.Game
             }
         }
 
-        private Material MakeLitMat(string name, Color color, float smoothness = 0.25f, float metallic = 0f, bool transparent = false, Color? emission = null)
+        private Material MakeLitMat(string name, Color color, float smoothness = 0.25f, float metallic = 0f, bool transparent = false, Color? emission = null, bool roomScoped = false)
         {
             var mat = new Material(_litShader) { name = name };
             if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", color);
@@ -283,16 +297,16 @@ namespace BallKick.Game
                 mat.SetColor("_EmissionColor", emission.Value);
             }
 
-            _runtimeMaterials.Add(mat);
+            (roomScoped ? _roomMaterials : _runtimeMaterials).Add(mat);
             return mat;
         }
 
-        private Material MakeUnlitMat(string name, Color color)
+        private Material MakeUnlitMat(string name, Color color, bool roomScoped = false)
         {
             var mat = new Material(_unlitShader) { name = name };
             if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", color);
             if (mat.HasProperty("_Color")) mat.SetColor("_Color", color);
-            _runtimeMaterials.Add(mat);
+            (roomScoped ? _roomMaterials : _runtimeMaterials).Add(mat);
             return mat;
         }
 
@@ -380,9 +394,9 @@ namespace BallKick.Game
 
             if (room.Theme == "backyard")
             {
-                var turfMat = MakeLitMat("TurfGreen", Palette.TurfGreen, smoothness: 0.08f);
-                var fenceMat = MakeLitMat("FenceCedar", Palette.FenceCedar, smoothness: 0.16f);
-                var postMat = MakeLitMat("FencePost", Palette.TrimWalnut, smoothness: 0.18f);
+                var turfMat = MakeLitMat("TurfGreen", Palette.TurfGreen, smoothness: 0.08f, roomScoped: true);
+                var fenceMat = MakeLitMat("FenceCedar", Palette.FenceCedar, smoothness: 0.16f, roomScoped: true);
+                var postMat = MakeLitMat("FencePost", Palette.TrimWalnut, smoothness: 0.18f, roomScoped: true);
 
                 CreateBox("Lawn", p, new Vector3(cx, -0.05f, cz), new Vector3(w + 0.6f, 0.1f, d + 0.6f), turfMat, shadow: false);
                 CreateBox("BackFence", p, new Vector3(cx, 1.3f, max.Z + 0.08f), new Vector3(w + 0.4f, 2.6f, 0.16f), fenceMat);
@@ -395,10 +409,10 @@ namespace BallKick.Game
             }
             else if (room.Theme == "garage")
             {
-                var floorMat = MakeLitMat("GarageConcrete", Palette.GarageConcrete, smoothness: 0.2f);
-                var brickMat = MakeLitMat("GarageBrick", Palette.GarageBrick, smoothness: 0.12f);
-                var ceilMat = MakeLitMat("GarageCeiling", Palette.GarageCeiling, smoothness: 0.08f);
-                var trimMat = MakeLitMat("GarageTrim", Palette.TrimWalnut, smoothness: 0.22f);
+                var floorMat = MakeLitMat("GarageConcrete", Palette.GarageConcrete, smoothness: 0.2f, roomScoped: true);
+                var brickMat = MakeLitMat("GarageBrick", Palette.GarageBrick, smoothness: 0.12f, roomScoped: true);
+                var ceilMat = MakeLitMat("GarageCeiling", Palette.GarageCeiling, smoothness: 0.08f, roomScoped: true);
+                var trimMat = MakeLitMat("GarageTrim", Palette.TrimWalnut, smoothness: 0.22f, roomScoped: true);
 
                 CreateBox("ConcreteFloor", p, new Vector3(cx, -0.05f, cz), new Vector3(w + 0.4f, 0.1f, d + 0.4f), floorMat, shadow: false);
                 CreateBox("Ceiling", p, new Vector3(cx, max.Y + 0.05f, cz), new Vector3(w + 0.4f, 0.1f, d + 0.4f), ceilMat, shadow: false);
@@ -409,12 +423,12 @@ namespace BallKick.Game
             }
             else
             {
-                var floorMat = MakeLitMat("FloorOak", Palette.FloorOak, smoothness: 0.28f);
-                var rugMat = MakeLitMat("RugWarmOat", Palette.RugWarmOat, smoothness: 0.08f);
-                var wallMat = MakeLitMat("WallPlaster", Palette.WallPlaster, smoothness: 0.1f);
-                var trimMat = MakeLitMat("TrimWalnut", Palette.TrimWalnut, smoothness: 0.25f);
-                var ceilingMat = MakeLitMat("CeilingCream", Palette.CeilingCream, smoothness: 0.05f);
-                var windowMat = MakeUnlitMat("WindowSun", Palette.WindowSun);
+                var floorMat = MakeLitMat("FloorOak", Palette.FloorOak, smoothness: 0.28f, roomScoped: true);
+                var rugMat = MakeLitMat("RugWarmOat", Palette.RugWarmOat, smoothness: 0.08f, roomScoped: true);
+                var wallMat = MakeLitMat("WallPlaster", Palette.WallPlaster, smoothness: 0.1f, roomScoped: true);
+                var trimMat = MakeLitMat("TrimWalnut", Palette.TrimWalnut, smoothness: 0.25f, roomScoped: true);
+                var ceilingMat = MakeLitMat("CeilingCream", Palette.CeilingCream, smoothness: 0.05f, roomScoped: true);
+                var windowMat = MakeUnlitMat("WindowSun", Palette.WindowSun, roomScoped: true);
 
                 CreateBox("Floor", p, new Vector3(cx, -0.05f, cz), new Vector3(w + 0.4f, 0.1f, d + 0.4f), floorMat, shadow: false);
                 CreateBox("Rug", p, new Vector3(0f, 0.008f, 3.25f), new Vector3(4.1f, 0.016f, 2.9f), rugMat, shadow: false);
@@ -432,7 +446,7 @@ namespace BallKick.Game
                 CreateBox("GlobeShelf", p, new Vector3(1.65f, 0.33f, 5.6f), new Vector3(0.68f, 0.66f, 0.68f), trimMat);
             }
 
-            var teeRing = CreateCylinder("KickTeeMark", p, new Vector3(room.TeePosition.X, 0.012f, room.TeePosition.Z), new Vector3(0.54f, 0.008f, 0.54f), MakeUnlitMat("TeeMark", Palette.ArcActive));
+            var teeRing = CreateCylinder("KickTeeMark", p, new Vector3(room.TeePosition.X, 0.012f, room.TeePosition.Z), new Vector3(0.54f, 0.008f, 0.54f), MakeUnlitMat("TeeMark", Palette.ArcActive, roomScoped: true));
             teeRing.GetComponent<Renderer>().shadowCastingMode = ShadowCastingMode.Off;
         }
 
@@ -462,24 +476,24 @@ namespace BallKick.Game
         private void BuildPropVisuals()
         {
             var snap = World.CaptureSnapshot();
-            var sofaMat = MakeLitMat("SofaSage", Palette.SofaSage, smoothness: 0.12f);
-            var sofaLightMat = MakeLitMat("SofaSageLight", Palette.SofaSageLight, smoothness: 0.14f);
-            var glassMat = MakeLitMat("TableGlass", Palette.GlassTint, smoothness: 0.9f, transparent: true);
-            var walnutMat = MakeLitMat("PropWalnut", Palette.TrimWalnut, smoothness: 0.3f);
-            var brassMat = MakeLitMat("LampBrass", Palette.LampBrass, smoothness: 0.72f, metallic: 0.8f);
-            var shadeMat = MakeLitMat("LampAmber", Palette.LampAmber, smoothness: 0.25f, emission: Palette.LampAmber * 0.55f);
-            var vaseMat = MakeLitMat("VaseTerracotta", Palette.VaseTerracotta, smoothness: 0.48f);
-            var tvMat = MakeLitMat("TvSlate", Palette.TvBodySlate, smoothness: 0.55f, metallic: 0.2f);
-            var tvGlowMat = MakeUnlitMat("TvGlow", Palette.TvScreenGlow);
-            var flamingoMat = MakeLitMat("FlamingoPink", Palette.FlamingoPink, smoothness: 0.5f);
-            var gnomeMat = MakeLitMat("GnomeRed", Palette.GnomeRed, smoothness: 0.35f);
-            var grillMat = MakeLitMat("GrillCharcoal", Palette.GrillCharcoal, smoothness: 0.65f, metallic: 0.6f);
-            var stoneMat = MakeLitMat("BirdbathStone", Palette.BirdbathStone, smoothness: 0.12f);
-            var mailboxMat = MakeLitMat("MailboxNavy", Palette.MailboxNavy, smoothness: 0.5f, metallic: 0.5f);
-            var toolboxMat = MakeLitMat("ToolboxRed", Palette.ToolboxRed, smoothness: 0.55f, metallic: 0.4f);
-            var coneMat = MakeLitMat("ConeOrange", Palette.ConeOrange, smoothness: 0.4f);
-            var paintMat = MakeLitMat("PaintTeal", Palette.PaintCanTeal, smoothness: 0.45f, metallic: 0.35f);
-            var boomboxMat = MakeLitMat("BoomboxGraphite", Palette.BoomboxGraphite, smoothness: 0.35f);
+            var sofaMat = MakeLitMat("SofaSage", Palette.SofaSage, smoothness: 0.12f, roomScoped: true);
+            var sofaLightMat = MakeLitMat("SofaSageLight", Palette.SofaSageLight, smoothness: 0.14f, roomScoped: true);
+            var glassMat = MakeLitMat("TableGlass", Palette.GlassTint, smoothness: 0.9f, transparent: true, roomScoped: true);
+            var walnutMat = MakeLitMat("PropWalnut", Palette.TrimWalnut, smoothness: 0.3f, roomScoped: true);
+            var brassMat = MakeLitMat("LampBrass", Palette.LampBrass, smoothness: 0.72f, metallic: 0.8f, roomScoped: true);
+            var shadeMat = MakeLitMat("LampAmber", Palette.LampAmber, smoothness: 0.25f, emission: Palette.LampAmber * 0.55f, roomScoped: true);
+            var vaseMat = MakeLitMat("VaseTerracotta", Palette.VaseTerracotta, smoothness: 0.48f, roomScoped: true);
+            var tvMat = MakeLitMat("TvSlate", Palette.TvBodySlate, smoothness: 0.55f, metallic: 0.2f, roomScoped: true);
+            var tvGlowMat = MakeUnlitMat("TvGlow", Palette.TvScreenGlow, roomScoped: true);
+            var flamingoMat = MakeLitMat("FlamingoPink", Palette.FlamingoPink, smoothness: 0.5f, roomScoped: true);
+            var gnomeMat = MakeLitMat("GnomeRed", Palette.GnomeRed, smoothness: 0.35f, roomScoped: true);
+            var grillMat = MakeLitMat("GrillCharcoal", Palette.GrillCharcoal, smoothness: 0.65f, metallic: 0.6f, roomScoped: true);
+            var stoneMat = MakeLitMat("BirdbathStone", Palette.BirdbathStone, smoothness: 0.12f, roomScoped: true);
+            var mailboxMat = MakeLitMat("MailboxNavy", Palette.MailboxNavy, smoothness: 0.5f, metallic: 0.5f, roomScoped: true);
+            var toolboxMat = MakeLitMat("ToolboxRed", Palette.ToolboxRed, smoothness: 0.55f, metallic: 0.4f, roomScoped: true);
+            var coneMat = MakeLitMat("ConeOrange", Palette.ConeOrange, smoothness: 0.4f, roomScoped: true);
+            var paintMat = MakeLitMat("PaintTeal", Palette.PaintCanTeal, smoothness: 0.45f, metallic: 0.35f, roomScoped: true);
+            var boomboxMat = MakeLitMat("BoomboxGraphite", Palette.BoomboxGraphite, smoothness: 0.35f, roomScoped: true);
 
             for (int i = 0; i < snap.Props.Length; i++)
             {
@@ -714,7 +728,7 @@ namespace BallKick.Game
                 if (_keyboardCharging && kb.spaceKey.wasReleasedThisFrame)
                 {
                     _keyboardCharging = false;
-                    var cmd = BuildCurrentKeyboardKick(cancelled: false);
+                    var cmd = BuildCurrentKeyboardKick(cancelled: false, consumeId: true);
                     World.ApplyKick(cmd);
                     ProcessSimEvents(World.DrainEvents());
                     CurrentCharge01 = 0f;
@@ -784,9 +798,11 @@ namespace BallKick.Game
                 _pointerCharging = false;
                 Vector2 drag = pointerPos - _dragStartScreen;
                 _currentPointerDrag = Vector2.zero;
-                var cmd = _kickBuilder.BuildFromDrag(drag.x, drag.y, CurrentSpin, explicitCancel: false, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                if (!cmd.IsCancelled)
+                var preview = _kickBuilder.PreviewFromDrag(drag.x, drag.y, CurrentSpin, explicitCancel: false, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                if (!preview.IsCancelled)
                 {
+                    long kickId = _kickCounter++;
+                    var cmd = new KickCommand(preview.AimDir, preview.Charge01, preview.SpinVec, preview.TimestampMs, kickId, false);
                     World.ApplyKick(cmd);
                     ProcessSimEvents(World.DrainEvents());
                 }
@@ -801,9 +817,9 @@ namespace BallKick.Game
             IsCharging = _pointerCharging || _keyboardCharging;
         }
 
-        private KickCommand BuildCurrentKeyboardKick(bool cancelled)
+        private KickCommand BuildCurrentKeyboardKick(bool cancelled, bool consumeId = true)
         {
-            long id = _kickCounter++;
+            long id = consumeId ? _kickCounter++ : 0;
             long ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (cancelled) return KickCommand.Cancelled(id, ts);
             float ny = 0.14f + (0.24f * CurrentCharge01);
@@ -825,7 +841,7 @@ namespace BallKick.Game
 
             KickCommand previewCmd = _pointerCharging
                 ? _kickBuilder.PreviewFromDrag(_currentPointerDrag.x, _currentPointerDrag.y, CurrentSpin, explicitCancel: false, 0)
-                : BuildCurrentKeyboardKick(cancelled: false);
+                : BuildCurrentKeyboardKick(cancelled: false, consumeId: false);
 
             if (previewCmd.IsCancelled)
             {
@@ -871,7 +887,6 @@ namespace BallKick.Game
                         Trial.StartRun();
                         break;
                     case SimEventType.KickLaunched:
-                        _lastKickId = World.KicksTaken;
                         _currentChainDepth = 0;
                         _fovKick = ReduceMotion ? 0f : 3.2f;
                         _shakeTrauma = ReduceMotion ? 0f : Mathf.Max(_shakeTrauma, 0.18f);
@@ -889,12 +904,13 @@ namespace BallKick.Game
                             int baseCents = def != null ? def.ReplacementCostCents : ev.CostDeltaCents;
                             int desiredShards = baseCents >= 30000 ? 18 : 12;
 
-                            if (Solver.TryBreak(_activeRunId, ev.PropId, ev.PropId, label, matId, baseCents, _lastKickId, _currentChainDepth, ev.Position, ev.ImpactSpeedMps, desiredShards, out var breakEv))
+                            if (Solver.TryBreak(_activeRunId, ev.PropId, ev.PropId, label, matId, baseCents, ev.KickId, _currentChainDepth, ev.Position, ev.ImpactSpeedMps, desiredShards, out var breakEv, out var evictedBurstIds))
                             {
+                                DeactivateEvictedBursts(evictedBurstIds);
                                 _currentChainDepth += 1;
                                 Ledger.RecordBreak(breakEv);
                                 if (_propObjects.TryGetValue(ev.PropId, out var go)) go.SetActive(false);
-                                SpawnShatterBurst(ToUnity(ev.Position), ColorForProp(ev.PropId), matId, breakEv.ShardsAllocated);
+                                SpawnShatterBurst(ToUnity(ev.Position), ColorForProp(ev.PropId), breakEv.BurstId, breakEv.ShardsAllocated);
                                 float mult = Mathf.Min(5f, 1f + breakEv.ChainDepth * 0.5f);
                                 ShowToast($"{label} ({mult:0.0}x) +${Mathf.RoundToInt(baseCents / 100f * mult)}");
                             }
@@ -952,7 +968,24 @@ namespace BallKick.Game
             return mat;
         }
 
-        private void SpawnShatterBurst(Vector3 center, Color color, string materialId, int count)
+        private void DeactivateEvictedBursts(List<long> evictedBurstIds)
+        {
+            if (evictedBurstIds == null || evictedBurstIds.Count == 0) return;
+            for (int i = 0; i < _shardPool.Count; i++)
+            {
+                var shard = _shardPool[i];
+                if (!shard.Active) continue;
+                if (evictedBurstIds.Contains(shard.BurstId))
+                {
+                    shard.Active = false;
+                    shard.BurstId = 0;
+                    shard.Go.SetActive(false);
+                    _shardPool[i] = shard;
+                }
+            }
+        }
+
+        private void SpawnShatterBurst(Vector3 center, Color color, long burstId, int count)
         {
             int spawned = 0;
             var mat = GetOrCreateShardMaterial(color);
@@ -967,7 +1000,7 @@ namespace BallKick.Game
                 shard.BaseScale = new Vector3(World.Rng.Range(0.06f, 0.16f), World.Rng.Range(0.04f, 0.14f), World.Rng.Range(0.06f, 0.15f));
                 shard.Go.transform.localScale = shard.BaseScale;
                 shard.Rend.sharedMaterial = mat;
-                shard.MaterialId = materialId;
+                shard.BurstId = burstId;
                 shard.Velocity = dir * World.Rng.Range(2.8f, 7.2f);
                 shard.AngularVel = new Vector3(World.Rng.Range(-420f, 420f), World.Rng.Range(-420f, 420f), World.Rng.Range(-420f, 420f));
                 shard.MaxLife = World.Rng.Range(0.75f, 1.35f);
@@ -990,9 +1023,10 @@ namespace BallKick.Game
                 {
                     shard.Active = false;
                     shard.Go.SetActive(false);
-                    if (!string.IsNullOrEmpty(shard.MaterialId))
+                    if (shard.BurstId > 0)
                     {
-                        Solver.ReleaseDebris(shard.MaterialId, 1);
+                        Solver.ReleaseDebris(shard.BurstId, 1);
+                        shard.BurstId = 0;
                     }
                     _shardPool[i] = shard;
                     continue;
@@ -1069,7 +1103,6 @@ namespace BallKick.Game
         private void ResetRunStateInternal()
         {
             _activeRunId = Guid.NewGuid().ToString("N");
-            _lastKickId = 0;
             _currentChainDepth = 0;
             Solver.Reset();
             Ledger.Reset();
@@ -1078,6 +1111,7 @@ namespace BallKick.Game
             {
                 var s = _shardPool[i];
                 s.Active = false;
+                s.BurstId = 0;
                 s.Go.SetActive(false);
                 _shardPool[i] = s;
             }

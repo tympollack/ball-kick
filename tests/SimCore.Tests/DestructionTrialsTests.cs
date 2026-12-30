@@ -119,4 +119,63 @@ public sealed class DestructionTrialsTests
             Assert.Equal(0, world.TotalCostCents);
         }
     }
+
+    [Fact]
+    public void BreakableMetalPropsInBackyardAndGarageCanBeShatteredWithSupportedKicks()
+    {
+        // Backyard mailbox (-2.8, 0.92, 3.2) is reachable; grill remains non-breakable rebound wall.
+        var backyard = RoomCatalog.CreateBackyardFence();
+        var bw = new SimulationWorld(backyard.Seed, backyard.Bounds, backyard.TeePosition, backyard.Props, backyard.RoundDurationSeconds);
+        bw.ApplyKick(new KickCommand(new SimVec3(-2.8f, 0.85f, 3.0f), 0.95f, SimVec3.Zero, 0, 42));
+        bw.StepTicks(90);
+        var bEvents = bw.DrainEvents();
+        Assert.Contains(bEvents, e => e.Type == SimEventType.KickLaunched && e.KickId == 42);
+        Assert.Contains(bEvents, e => e.Type == SimEventType.PropShattered && e.PropId == "by_mailbox" && e.KickId == 42);
+
+        // Verify grill stays intact (rebound surface).
+        bw.ApplyKick(new KickCommand(new SimVec3(2.2f, 0.55f, 3.6f), 1.0f, SimVec3.Zero, 100, 43));
+        bw.StepTicks(90);
+        Assert.DoesNotContain(bw.DrainEvents(), e => e.Type == SimEventType.PropShattered && e.PropId == "by_patio_grill");
+
+        // Garage paint cans (-1.3, 0.48, 3.4) and toolbox (2.05, 0.45, 3.95) are both breakable.
+        var garage = RoomCatalog.CreateSuburbanGarage();
+        var gw = new SimulationWorld(garage.Seed, garage.Bounds, garage.TeePosition, garage.Props, garage.RoundDurationSeconds);
+        gw.ApplyKick(new KickCommand(new SimVec3(-1.3f, 0.42f, 3.2f), 0.95f, SimVec3.Zero, 0, 77));
+        gw.StepTicks(90);
+        Assert.Contains(gw.DrainEvents(), e => e.Type == SimEventType.PropShattered && e.PropId == "gr_paint_can_stack" && e.KickId == 77);
+
+        gw.ApplyKick(new KickCommand(new SimVec3(2.05f, 0.4f, 3.75f), 0.95f, SimVec3.Zero, 100, 78));
+        gw.StepTicks(90);
+        Assert.Contains(gw.DrainEvents(), e => e.Type == SimEventType.PropShattered && e.PropId == "gr_toolbox_red" && e.KickId == 78);
+    }
+
+    [Fact]
+    public void OverlappingSameMaterialBurstsEvictExactHandlesAndTrackPartialExpiration()
+    {
+        var solver = new DestructionSolver(maxActiveDebris: 60);
+        Assert.True(solver.TryBreak("r1", "g1", "gr_mason_jar_bolts", "Jar", "glass", 2800, 1, 0, SimVec3.Zero, 10f, 12, out var b1, out var ev1));
+        Assert.Empty(ev1);
+        Assert.Equal(12, solver.GetActiveDebrisForMaterial("glass"));
+
+        // Partially expire 5 shards from burst 1 before launching two more bursts.
+        solver.ReleaseDebris(b1.BurstId, 5);
+        Assert.Equal(7, solver.GetActiveDebrisForMaterial("glass"));
+
+        Assert.True(solver.TryBreak("r1", "g2", "gr_windshield_spare", "Windshield", "glass", 48000, 1, 1, SimVec3.Zero, 12f, 18, out var b2, out var ev2));
+        Assert.Empty(ev2);
+        Assert.Equal(25, solver.GetActiveDebrisForMaterial("glass"));
+
+        // Third glass burst requests 12 -> 25 + 12 = 37 > 36 glass cap -> must evict burst 1 cleanly.
+        Assert.True(solver.TryBreak("r1", "g3", "gr_window_bank", "Window", "glass", 26000, 1, 2, SimVec3.Zero, 14f, 12, out var b3, out var ev3));
+        Assert.Contains(b1.BurstId, ev3);
+        Assert.Equal(30, solver.GetActiveDebrisForMaterial("glass")); // 18 + 12
+
+        // Releasing already-evicted burst 1 must be a safe no-op.
+        solver.ReleaseDebris(b1.BurstId, 7);
+        Assert.Equal(30, solver.GetActiveDebrisForMaterial("glass"));
+
+        solver.ReleaseDebris(b2.BurstId, 18);
+        solver.ReleaseDebris(b3.BurstId, 12);
+        Assert.Equal(0, solver.ActiveDebrisCount);
+    }
 }
