@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0.0",
+  "fixture_id": "daily_step_budget_feeds",
+  "mock_only": true,
+  "feeds": [
+    {
+      "feed_id": "steps_zero",
+      "date": "2026-12-30",
+      "source": "mock_pedometer",
+      "daily_steps": 0,
+      "label": "Zero steps baseline (zero-step wheelie/mount check)"
+    },
+    {
+      "feed_id": "steps_low",
+      "date": "2026-12-30",
+      "source": "mock_pedometer",
+      "daily_steps": 1200,
+      "label": "Light morning walk"
+    },
+    {
+      "feed_id": "steps_mid",
+      "date": "2026-12-30",
+      "source": "mock_pedometer",
+      "daily_steps": 5400,
+      "label": "Midday errand loop"
+    },
+    {
+      "feed_id": "steps_high",
+      "date": "2026-12-30",
+      "source": "mock_pedometer",
+      "daily_steps": 12000,
+      "label": "Full active day cap test"
+    }
+  ]
+}
