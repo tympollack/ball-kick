@@ -7,12 +7,23 @@ import { checkBoundaries } from '../check_boundaries.mjs';
 import { createRepositories } from '../lib/repository_router.mjs';
 import { validateMockSandbox } from '../seed_mock.mjs';
 
-test('validateMockSandbox succeeds offline against repo fixtures', () => {
-  const summary = validateMockSandbox();
+test('validateMockSandbox succeeds offline with explicit BALLKICK_MOCK_MODE=true', () => {
+  const summary = validateMockSandbox(undefined, { BALLKICK_MOCK_MODE: 'true' });
   assert.equal(summary.rooms, 2);
   assert.ok(summary.props >= 8);
   assert.deepEqual(summary.stepTiers, [0, 1200, 5400, 12000]);
   assert.equal(summary.totalCostCents, 189600);
+});
+
+test('validateMockSandbox fails closed when BALLKICK_MOCK_MODE is disabled or unset', () => {
+  assert.throws(
+    () => validateMockSandbox(undefined, { BALLKICK_MOCK_MODE: 'false' }),
+    /requires live SUPABASE_URL and SUPABASE_ANON_KEY/
+  );
+  assert.throws(
+    () => validateMockSandbox(undefined, { BALLKICK_MOCK_MODE: '' }),
+    /must be set explicitly to "true" or "false"/
+  );
 });
 
 test('repository router binds in-memory providers when BALLKICK_MOCK_MODE=true', () => {

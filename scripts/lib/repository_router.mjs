@@ -15,11 +15,18 @@ export function createRepositories({
   env = process.env,
   fixturesDir = DEFAULT_FIXTURES_DIR,
 } = {}) {
-  const rawFlag = (env.BALLKICK_MOCK_MODE ?? 'true').trim().toLowerCase();
+  const rawFlag = (env.BALLKICK_MOCK_MODE ?? '').trim().toLowerCase();
   const isMockMode = rawFlag === 'true' || rawFlag === '1';
 
   if (isMockMode) {
     return createMockRepositories(fixturesDir);
+  }
+
+  if (rawFlag !== 'false' && rawFlag !== '0') {
+    throw new Error(
+      'BALLKICK_MOCK_MODE must be set explicitly to "true" or "false". ' +
+        'Copy .env.example to .env (defaults to BALLKICK_MOCK_MODE=true) for offline development.'
+    );
   }
 
   const supabaseUrl = (env.SUPABASE_URL ?? '').trim();

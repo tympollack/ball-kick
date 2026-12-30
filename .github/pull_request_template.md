@@ -1,6 +1,6 @@
 ## Tracker Reference
 
-- **`external_ref_id`:** `TASK-BK-` <!-- Required: e.g. TASK-BK-MOCK-SANDBOX or STORY-BK-ENGINE-REPO -->
+- **`external_ref_id`:** `TASK-BK-` <!-- Required: replace this placeholder with the exact ID from Tracker. -->
 - **Claim lease respected?** (4h micro-chore / 24h standard task — see [CONTRIBUTING.md](../CONTRIBUTING.md))
   - [ ] Yes
 

@@ -14,9 +14,9 @@ const SECRET_PATTERNS = [
   /AKIA[0-9A-Z]{16}/,
 ];
 
-function parseEnvExample(path) {
+function parseEnvFile(path) {
   if (!existsSync(path)) {
-    throw new Error(`Missing .env.example at ${path}`);
+    return {};
   }
   const text = readFileSync(path, 'utf8');
   const vars = {};
@@ -32,13 +32,20 @@ function parseEnvExample(path) {
   return vars;
 }
 
+function parseEnvExample(path) {
+  if (!existsSync(path)) {
+    throw new Error(`Missing .env.example at ${path}`);
+  }
+  return parseEnvFile(path);
+}
+
 function assert(condition, message) {
   if (!condition) {
     throw new Error(`Mock seed validation failed: ${message}`);
   }
 }
 
-export function validateMockSandbox(rootDir = ROOT_DIR) {
+export function validateMockSandbox(rootDir = ROOT_DIR, envOverrides = process.env) {
   const envExamplePath = resolve(rootDir, '.env.example');
   const envVars = parseEnvExample(envExamplePath);
 
@@ -57,8 +64,10 @@ export function validateMockSandbox(rootDir = ROOT_DIR) {
     }
   }
 
+  const localEnv = parseEnvFile(resolve(rootDir, '.env'));
+  const effectiveEnv = { ...localEnv, ...envOverrides };
   const repos = createRepositories({
-    env: { BALLKICK_MOCK_MODE: 'true' },
+    env: effectiveEnv,
     fixturesDir: resolve(rootDir, 'fixtures/mock'),
   });
 
