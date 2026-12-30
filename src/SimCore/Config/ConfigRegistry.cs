@@ -1,0 +1,235 @@
+using System;
+
+namespace BallKick.SimCore.Config
+{
+    /// <summary>
+    /// Whole-number bank-shot bounce, drag, and rest tuning mirroring data/materials.json.
+    /// Zero decimal literals live in JSON config; unit conversion occurs strictly here.
+    /// </summary>
+    public readonly struct BankPhysicsTuning
+    {
+        public int WallRestitutionPct { get; }
+        public int FloorFrictionPct { get; }
+        public int LinearDragPctPerSec { get; }
+        public int AngularDragPctPerSec { get; }
+        public int RestSpeedThresholdCmPerSec { get; }
+
+        public BankPhysicsTuning(
+            int wallRestitutionPct,
+            int floorFrictionPct,
+            int linearDragPctPerSec,
+            int angularDragPctPerSec,
+            int restSpeedThresholdCmPerSec)
+        {
+            WallRestitutionPct = ClampInt(wallRestitutionPct, 10, 99);
+            FloorFrictionPct = ClampInt(floorFrictionPct, 1, 95);
+            LinearDragPctPerSec = ClampInt(linearDragPctPerSec, 1, 200);
+            AngularDragPctPerSec = ClampInt(angularDragPctPerSec, 1, 300);
+            RestSpeedThresholdCmPerSec = ClampInt(restSpeedThresholdCmPerSec, 5, 300);
+        }
+
+        public float WallRestitution => WallRestitutionPct / 100f;
+        public float FloorFriction => FloorFrictionPct / 100f;
+        public float LinearDragPerSec => LinearDragPctPerSec / 100f;
+        public float AngularDragPerSec => AngularDragPctPerSec / 100f;
+        public float RestSpeedThresholdMps => RestSpeedThresholdCmPerSec / 100f;
+
+        public static BankPhysicsTuning Default => new BankPhysicsTuning(
+            wallRestitutionPct: 72,
+            floorFrictionPct: 22,
+            linearDragPctPerSec: 18,
+            angularDragPctPerSec: 65,
+            restSpeedThresholdCmPerSec: 45);
+
+        private static int ClampInt(int v, int min, int max) => v < min ? min : (v > max ? max : v);
+    }
+
+    /// <summary>
+    /// Whole-number viewport-height normalized drag configuration mirroring data/kick_charge_and_skill_check.json.
+    /// </summary>
+    public readonly struct DragAimConfig
+    {
+        public int FullPowerDragViewportHeightPct { get; }
+        public int DragDeadzoneViewportHeightPct { get; }
+        public bool DragPolarityInverted { get; }
+        public int MinLoftPct { get; }
+        public int MaxChargeLoftBonusPct { get; }
+        public int MaxLateralAimPct { get; }
+
+        public DragAimConfig(
+            int fullPowerDragViewportHeightPct,
+            int dragDeadzoneViewportHeightPct,
+            int dragPolarityInverted,
+            int minLoftPct,
+            int maxChargeLoftBonusPct,
+            int maxLateralAimPct)
+        {
+            FullPowerDragViewportHeightPct = fullPowerDragViewportHeightPct < 5 ? 5 : fullPowerDragViewportHeightPct;
+            DragDeadzoneViewportHeightPct = dragDeadzoneViewportHeightPct < 0 ? 0 : dragDeadzoneViewportHeightPct;
+            DragPolarityInverted = dragPolarityInverted != 0;
+            MinLoftPct = minLoftPct;
+            MaxChargeLoftBonusPct = maxChargeLoftBonusPct;
+            MaxLateralAimPct = maxLateralAimPct < 10 ? 10 : (maxLateralAimPct > 100 ? 100 : maxLateralAimPct);
+        }
+
+        public static DragAimConfig Default => new DragAimConfig(
+            fullPowerDragViewportHeightPct: 28,
+            dragDeadzoneViewportHeightPct: 3,
+            dragPolarityInverted: 1,
+            minLoftPct: 14,
+            maxChargeLoftBonusPct: 24,
+            maxLateralAimPct: 85);
+    }
+
+    /// <summary>
+    /// Whole-number over-the-shoulder follow camera configuration mirroring data/dev_overlay_config.json.
+    /// </summary>
+    public readonly struct CameraFollowConfig
+    {
+        public int OffsetRightCm { get; }
+        public int OffsetUpCm { get; }
+        public int OffsetBackCm { get; }
+        public int CenterBiasPct { get; }
+        public int SmoothSpeedPct { get; }
+        public int FovDeg { get; }
+        public int LookHeightCm { get; }
+
+        public CameraFollowConfig(
+            int offsetRightCm,
+            int offsetUpCm,
+            int offsetBackCm,
+            int centerBiasPct,
+            int smoothSpeedPct,
+            int fovDeg,
+            int lookHeightCm)
+        {
+            OffsetRightCm = offsetRightCm;
+            OffsetUpCm = offsetUpCm;
+            OffsetBackCm = offsetBackCm;
+            CenterBiasPct = centerBiasPct < 0 ? 0 : (centerBiasPct > 100 ? 100 : centerBiasPct);
+            SmoothSpeedPct = smoothSpeedPct < 50 ? 50 : smoothSpeedPct;
+            FovDeg = fovDeg < 35 ? 35 : (fovDeg > 95 ? 95 : fovDeg);
+            LookHeightCm = lookHeightCm;
+        }
+
+        public float OffsetRightM => OffsetRightCm / 100f;
+        public float OffsetUpM => OffsetUpCm / 100f;
+        public float OffsetBackM => OffsetBackCm / 100f;
+        public float CenterBias01 => CenterBiasPct / 100f;
+        public float SmoothSpeed => SmoothSpeedPct / 100f;
+        public float LookHeightM => LookHeightCm / 100f;
+
+        public static CameraFollowConfig Default => new CameraFollowConfig(
+            offsetRightCm: 55,
+            offsetUpCm: 245,
+            offsetBackCm: 315,
+            centerBiasPct: 28,
+            smoothSpeedPct: 800,
+            fovDeg: 60,
+            lookHeightCm: 92);
+    }
+
+    /// <summary>
+    /// Whole-number daily leaderboard rules mirroring data/leaderboard_config.json.
+    /// </summary>
+    public readonly struct LeaderboardRulesConfig
+    {
+        public int ResetUtcHour { get; }
+        public int DailyCountedRunsCap { get; }
+        public int AntiSpikeMaxDamagePerRun { get; }
+        public int EmptyBoardParScoreInt { get; }
+
+        public LeaderboardRulesConfig(
+            int resetUtcHour,
+            int dailyCountedRunsCap,
+            int antiSpikeMaxDamagePerRun,
+            int emptyBoardParScoreInt)
+        {
+            ResetUtcHour = resetUtcHour < 0 ? 0 : (resetUtcHour > 23 ? 23 : resetUtcHour);
+            DailyCountedRunsCap = dailyCountedRunsCap < 1 ? 1 : dailyCountedRunsCap;
+            AntiSpikeMaxDamagePerRun = antiSpikeMaxDamagePerRun < 100 ? 100 : antiSpikeMaxDamagePerRun;
+            EmptyBoardParScoreInt = emptyBoardParScoreInt < 0 ? 0 : emptyBoardParScoreInt;
+        }
+
+        public static LeaderboardRulesConfig Default => new LeaderboardRulesConfig(
+            resetUtcHour: 0,
+            dailyCountedRunsCap: 3,
+            antiSpikeMaxDamagePerRun: 25000,
+            emptyBoardParScoreInt: 1200);
+    }
+
+    /// <summary>
+    /// Authoritative pure-C# registry holding active integer configs and tracking
+    /// whether any live playtest/DevOverlay tuning knob has dirtied the run for rankings.
+    /// </summary>
+    public sealed class ConfigRegistry
+    {
+        public BankPhysicsTuning BankPhysics { get; private set; }
+        public DragAimConfig DragAim { get; private set; }
+        public CameraFollowConfig CameraFollow { get; private set; }
+        public LeaderboardRulesConfig LeaderboardRules { get; private set; }
+        public bool IsTuningDirty { get; private set; }
+
+        public event Action Changed = delegate { };
+
+        public ConfigRegistry()
+        {
+            BankPhysics = BankPhysicsTuning.Default;
+            DragAim = DragAimConfig.Default;
+            CameraFollow = CameraFollowConfig.Default;
+            LeaderboardRules = LeaderboardRulesConfig.Default;
+            IsTuningDirty = false;
+        }
+
+        public void SetBankPhysics(BankPhysicsTuning tuning, bool markDirty = true)
+        {
+            BankPhysics = tuning;
+            if (markDirty) IsTuningDirty = true;
+            Changed?.Invoke();
+        }
+
+        public void SetDragAim(DragAimConfig config, bool markDirty = false)
+        {
+            DragAim = config;
+            if (markDirty) IsTuningDirty = true;
+            Changed?.Invoke();
+        }
+
+        public void SetCameraFollow(CameraFollowConfig config, bool markDirty = false)
+        {
+            CameraFollow = config;
+            if (markDirty) IsTuningDirty = true;
+            Changed?.Invoke();
+        }
+
+        public void SetLeaderboardRules(LeaderboardRulesConfig rules)
+        {
+            LeaderboardRules = rules;
+            Changed?.Invoke();
+        }
+
+        public void MarkTuningDirty()
+        {
+            if (IsTuningDirty) return;
+            IsTuningDirty = true;
+            Changed?.Invoke();
+        }
+
+        public void ResetTuningToDefaults()
+        {
+            BankPhysics = BankPhysicsTuning.Default;
+            DragAim = DragAimConfig.Default;
+            CameraFollow = CameraFollowConfig.Default;
+            IsTuningDirty = false;
+            Changed?.Invoke();
+        }
+
+        public bool IsRunRankedEligible(int totalDamageUsd)
+        {
+            if (IsTuningDirty) return false;
+            if (totalDamageUsd < 0) return false;
+            if (totalDamageUsd > LeaderboardRules.AntiSpikeMaxDamagePerRun) return false;
+            return true;
+        }
+    }
+}

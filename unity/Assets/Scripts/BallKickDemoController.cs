@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using BallKick.Game.Client.Avatar;
+using BallKick.Game.Client.CameraRig;
 using BallKick.SimCore.Commands;
+using BallKick.SimCore.Config;
 using BallKick.SimCore.Destruction;
 using BallKick.SimCore.Hazards;
 using BallKick.SimCore.Levels;
@@ -28,6 +31,7 @@ namespace BallKick.Game
         private const int ArcDotCount = 26;
 
         public SimulationWorld World { get; private set; }
+        public ConfigRegistry Config { get; private set; }
         public DestructionSolver Solver { get; private set; }
         public DestructionLedgerReducer Ledger { get; private set; }
         public TimeTrialSessionController Trial { get; private set; }
@@ -69,6 +73,14 @@ namespace BallKick.Game
         private readonly List<Material> _runtimeMaterials = new List<Material>();
         private readonly List<Material> _roomMaterials = new List<Material>();
         private readonly HoldAimKickBuilder _kickBuilder = new HoldAimKickBuilder(cancelThreshold: 0.08f, maxDragUnits: 165f);
+        private NormalizedDragAimBuilder _dragAim;
+        private KickerAvatarRig _avatarRig;
+        private OverShoulderFollowCamera _followCam;
+        private GameObject _groundAimArrow;
+        private Material _groundAimArrowMat;
+        private Vector3 _currentAimDirXZ = Vector3.forward;
+        private bool _showTuningDrawer;
+        private float _lastUiScale = 1f;
 
         private Material _arcDotActiveMat;
         private Material _arcDotCancelMat;
@@ -179,6 +191,10 @@ namespace BallKick.Game
             }
 
             _worldRoot = new GameObject("BallKickWorld").transform;
+            Config = new ConfigRegistry();
+            Config.Changed += OnConfigChanged;
+            _dragAim = new NormalizedDragAimBuilder(Config.DragAim);
+            _followCam = new OverShoulderFollowCamera();
             _rooms = RoomCatalog.GetVerticalSliceRooms();
             Solver = new DestructionSolver(maxActiveDebris: ShardPoolSize);
             Ledger = new DestructionLedgerReducer(maxMultiplier: 5.0f);
@@ -195,10 +211,43 @@ namespace BallKick.Game
 
             SetupLightingAndCamera();
             BuildBallVisual();
+            BuildAvatarRig();
+            BuildGroundAimArrow();
             BuildAimArcDots();
             BuildShardPool();
             BuildShockwaveRing();
             LoadRoom(0, _selectedMode);
+        }
+
+        private void OnConfigChanged()
+        {
+            if (Config == null) return;
+            _dragAim?.UpdateConfig(Config.DragAim);
+            if (World != null && Config.IsTuningDirty)
+            {
+                World.ApplyBankPhysicsTuning(Config.BankPhysics);
+            }
+        }
+
+        private void BuildAvatarRig()
+        {
+            var avatarGo = new GameObject("KickerAvatarRig");
+            avatarGo.transform.SetParent(_worldRoot, false);
+            _avatarRig = avatarGo.AddComponent<KickerAvatarRig>();
+            _avatarRig.Initialize(_litShader);
+        }
+
+        private void BuildGroundAimArrow()
+        {
+            _groundAimArrow = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            _groundAimArrow.name = "GroundAimArrow";
+            _groundAimArrow.transform.SetParent(_worldRoot, false);
+            Destroy(_groundAimArrow.GetComponent<Collider>());
+            _groundAimArrowMat = MakeUnlitMat("GroundAimArrowMat", Palette.ArcActive);
+            var rend = _groundAimArrow.GetComponent<Renderer>();
+            rend.sharedMaterial = _groundAimArrowMat;
+            rend.shadowCastingMode = ShadowCastingMode.Off;
+            _groundAimArrow.SetActive(false);
         }
 
         private void DisposeRoomMaterials()
@@ -215,6 +264,7 @@ namespace BallKick.Game
 
         private void OnDestroy()
         {
+            if (Config != null) Config.Changed -= OnConfigChanged;
             DisposeRoomMaterials();
             for (int i = 0; i < _runtimeMaterials.Count; i++)
             {
@@ -304,8 +354,13 @@ namespace BallKick.Game
 
             float duration = mode == TrialMode.MaxDamageIn60s ? 60f : CurrentRoom.RoundDurationSeconds;
             World = new SimulationWorld(CurrentRoom.Seed, CurrentRoom.Bounds, CurrentRoom.TeePosition, CurrentRoom.Props, duration);
+            if (Config != null && Config.IsTuningDirty)
+            {
+                World.ApplyBankPhysicsTuning(Config.BankPhysics);
+            }
             ApplyModifierToWorldConfig();
             Trial.Configure(CurrentRoom.RoomId, mode, CurrentRoom.Par);
+            _followCam?.SnapToRoom(_cam, Config != null ? Config.CameraFollow : CameraFollowConfig.Default, CurrentRoom.TeePosition, CurrentRoom.Bounds);
 
             if (_roomContainer != null)
             {
@@ -780,6 +835,10 @@ namespace BallKick.Game
                 }
             }
             UpdateAimArc();
+            if (_avatarRig != null)
+            {
+                _avatarRig.ApplyVisualPose(World.TeePosition, _currentAimDirXZ, IsCharging, CurrentCharge01, ReduceMotion, Time.deltaTime);
+            }
             UpdateCamera(Time.unscaledDeltaTime);
             if (CurrentRoom != null && CurrentRoom.Theme == "backyard")
             {
@@ -909,19 +968,25 @@ namespace BallKick.Game
                 pointerUp |= true;
             }
 
+            var camFwd = _cam != null ? new SimVec3(_cam.transform.forward.x, 0f, _cam.transform.forward.z) : SimVec3.Forward;
+            var camRight = _cam != null ? new SimVec3(_cam.transform.right.x, 0f, _cam.transform.right.z) : new SimVec3(1f, 0f, 0f);
+            bool escCancel = kb != null && kb.escapeKey.wasPressedThisFrame;
+
             if (pointerDown && !_pointerCharging && !IsPointerOverOverlay(pointerPos))
             {
                 _pointerCharging = true;
                 _dragStartScreen = pointerPos;
                 _currentPointerDrag = Vector2.zero;
+                _dragAim?.BeginDrag(pointerPos.x, pointerPos.y, Screen.height);
                 IsInCancelZone = true;
                 CurrentCharge01 = 0f;
             }
 
-            if (_pointerCharging && rightCancel)
+            if (_pointerCharging && (rightCancel || escCancel))
             {
                 _pointerCharging = false;
                 _currentPointerDrag = Vector2.zero;
+                _dragAim?.Cancel();
                 CurrentCharge01 = 0f;
                 IsInCancelZone = false;
                 ShowToast("Kick cancelled");
@@ -929,24 +994,30 @@ namespace BallKick.Game
             else if (_pointerCharging && pointerHeld)
             {
                 _currentPointerDrag = pointerPos - _dragStartScreen;
-                var preview = _kickBuilder.PreviewFromDrag(_currentPointerDrag.x, _currentPointerDrag.y, CurrentSpin, explicitCancel: false, 0);
-                CurrentCharge01 = Mathf.Clamp01(_currentPointerDrag.magnitude / _kickBuilder.MaxDragUnits);
+                _dragAim?.UpdateDrag(pointerPos.x, pointerPos.y);
+                var preview = _dragAim != null
+                    ? _dragAim.Preview(camFwd, camRight, CurrentSpin, 0)
+                    : _kickBuilder.PreviewFromDrag(_currentPointerDrag.x, _currentPointerDrag.y, CurrentSpin, explicitCancel: false, 0);
+                float vh = Mathf.Max(1f, Screen.height);
+                float fullPct = Config != null ? Config.DragAim.FullPowerDragViewportHeightPct : 28f;
+                CurrentCharge01 = Mathf.Clamp01(((_currentPointerDrag.magnitude / vh) * 100f) / Mathf.Max(5f, fullPct));
                 IsInCancelZone = preview.IsCancelled;
                 if (!preview.IsCancelled)
                 {
                     CurrentAimX = preview.AimDir.X;
+                    _currentAimDirXZ = new Vector3(preview.AimDir.X, 0f, preview.AimDir.Z).normalized;
                 }
             }
             else if (_pointerCharging && pointerUp)
             {
                 _pointerCharging = false;
-                Vector2 drag = pointerPos - _dragStartScreen;
                 _currentPointerDrag = Vector2.zero;
-                var preview = _kickBuilder.PreviewFromDrag(drag.x, drag.y, CurrentSpin, explicitCancel: false, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                if (!preview.IsCancelled)
+                var cmd = _dragAim != null
+                    ? _dragAim.Release(pointerPos.x, pointerPos.y, camFwd, camRight, CurrentSpin, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), _kickCounter++)
+                    : _kickBuilder.PreviewFromDrag((pointerPos - _dragStartScreen).x, (pointerPos - _dragStartScreen).y, CurrentSpin, explicitCancel: false, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), _kickCounter++);
+                if (!cmd.IsCancelled)
                 {
-                    long kickId = _kickCounter++;
-                    var cmd = new KickCommand(preview.AimDir, preview.Charge01, preview.SpinVec, preview.TimestampMs, kickId, false);
+                    _currentAimDirXZ = new Vector3(cmd.AimDir.X, 0f, cmd.AimDir.Z).normalized;
                     World.ApplyKick(cmd);
                     ProcessSimEvents(World.DrainEvents());
                 }
@@ -980,11 +1051,14 @@ namespace BallKick.Game
                 {
                     if (_arcDots[i].activeSelf) _arcDots[i].SetActive(false);
                 }
+                if (_groundAimArrow != null && _groundAimArrow.activeSelf) _groundAimArrow.SetActive(false);
                 return;
             }
 
+            var camFwd = _cam != null ? new SimVec3(_cam.transform.forward.x, 0f, _cam.transform.forward.z) : SimVec3.Forward;
+            var camRight = _cam != null ? new SimVec3(_cam.transform.right.x, 0f, _cam.transform.right.z) : new SimVec3(1f, 0f, 0f);
             KickCommand previewCmd = _pointerCharging
-                ? _kickBuilder.PreviewFromDrag(_currentPointerDrag.x, _currentPointerDrag.y, CurrentSpin, explicitCancel: false, 0)
+                ? (_dragAim != null ? _dragAim.Preview(camFwd, camRight, CurrentSpin, 0) : _kickBuilder.PreviewFromDrag(_currentPointerDrag.x, _currentPointerDrag.y, CurrentSpin, explicitCancel: false, 0))
                 : BuildCurrentKeyboardKick(cancelled: false, consumeId: false);
 
             if (previewCmd.IsCancelled)
@@ -993,7 +1067,23 @@ namespace BallKick.Game
                 {
                     if (_arcDots[i].activeSelf) _arcDots[i].SetActive(false);
                 }
+                if (_groundAimArrow != null && _groundAimArrow.activeSelf) _groundAimArrow.SetActive(false);
                 return;
+            }
+
+            Vector3 flatAim = new Vector3(previewCmd.AimDir.X, 0f, previewCmd.AimDir.Z);
+            if (flatAim.sqrMagnitude > 1e-4f)
+            {
+                flatAim.Normalize();
+                _currentAimDirXZ = flatAim;
+                if (_groundAimArrow != null)
+                {
+                    float len = Mathf.Lerp(0.65f, 2.2f, previewCmd.Charge01);
+                    _groundAimArrow.SetActive(true);
+                    _groundAimArrow.transform.localPosition = new Vector3(World.TeePosition.X, 0.04f, World.TeePosition.Z) + flatAim * (len * 0.5f + 0.25f);
+                    _groundAimArrow.transform.localRotation = Quaternion.LookRotation(flatAim, Vector3.up);
+                    _groundAimArrow.transform.localScale = new Vector3(0.11f, 0.03f, len);
+                }
             }
 
             var pts = World.PredictAimArc(previewCmd, maxPoints: ArcDotCount, maxBounces: 2);
@@ -1032,6 +1122,7 @@ namespace BallKick.Game
                         break;
                     case SimEventType.KickLaunched:
                         _currentChainDepth = 0;
+                        _avatarRig?.TriggerKickSwing();
                         _fovKick = ReduceMotion ? 0f : 3.2f;
                         _shakeTrauma = ReduceMotion ? 0f : Mathf.Max(_shakeTrauma, 0.18f);
                         break;
@@ -1077,7 +1168,7 @@ namespace BallKick.Game
                                     ShowToast("SILENCE THE BLOCK! +Bonus");
                                 }
                                 float mult = Mathf.Min(5f, 1f + breakEv.ChainDepth * 0.5f);
-                                ShowToast($"{label} ({mult:0.0}x) +${Mathf.RoundToInt(baseCents / 100f * mult)}");
+                                ShowToast($"{label} ({HudFormatter.FormatMultiplier(mult)}) +{HudFormatter.FormatCurrencyUsd(baseCents / 100f * mult)}");
                             }
                         }
                         float extraArmoredHitstop = ActiveModifierPreset == "armored" ? 0.025f : 0f;
@@ -1239,32 +1330,22 @@ namespace BallKick.Game
 
         private void UpdateCamera(float dt)
         {
-            Vector3 ballPos = _ballVisual.localPosition;
-            Vector3 followBias = Vector3.zero;
-            if (World.Ball.IsInFlight && !ReduceMotion)
-            {
-                followBias = new Vector3(ballPos.x * 0.14f, 0f, Mathf.Clamp((ballPos.z - 0.5f) * 0.08f, 0f, 0.38f));
-            }
-
-            Vector3 targetPos = _baseCamPos + followBias;
-            targetPos.x = Mathf.Clamp(targetPos.x, World.Bounds.Min.X + 0.45f, World.Bounds.Max.X - 0.45f);
-            targetPos.y = Mathf.Clamp(targetPos.y, 0.6f, World.Bounds.Max.Y - 0.35f);
-            targetPos.z = Mathf.Clamp(targetPos.z, World.Bounds.Min.Z + 0.25f, World.Bounds.Max.Z - 1.5f);
-
             _shakeTrauma = Mathf.Max(0f, _shakeTrauma - dt * 2.4f);
-            float shakeAmt = ReduceMotion ? 0f : _shakeTrauma * _shakeTrauma * 0.14f;
-            Vector3 shakeOffset = shakeAmt > 0f
-                ? new Vector3(Mathf.Sin(Time.unscaledTime * 61f) * shakeAmt, Mathf.Cos(Time.unscaledTime * 73f) * shakeAmt, 0f)
-                : Vector3.zero;
-
-            _cam.transform.position = Vector3.Lerp(_cam.transform.position, targetPos, dt * 8f) + shakeOffset;
-
-            Vector3 lookTarget = new Vector3(ballPos.x * 0.22f, 0.9f, 4.1f);
-            Quaternion targetRot = Quaternion.LookRotation((lookTarget - _cam.transform.position).normalized, Vector3.up);
-            _cam.transform.rotation = Quaternion.Slerp(_cam.transform.rotation, targetRot, dt * 6f);
-
             _fovKick = Mathf.Max(0f, _fovKick - dt * 14f);
-            _cam.fieldOfView = _baseFov + (ReduceMotion ? 0f : _fovKick);
+            if (_followCam != null && Config != null)
+            {
+                _followCam.UpdateCamera(
+                    _cam,
+                    Config.CameraFollow,
+                    World.TeePosition,
+                    World.Bounds,
+                    _ballVisual.localPosition,
+                    World.Ball.IsInFlight,
+                    _shakeTrauma,
+                    _fovKick,
+                    ReduceMotion,
+                    dt);
+            }
         }
 
         private void ResetRunStateInternal()
@@ -1313,15 +1394,15 @@ namespace BallKick.Game
 
         private bool IsPointerOverOverlay(Vector2 screenPos)
         {
-            Vector2 guiPos = new Vector2(screenPos.x, Screen.height - screenPos.y);
-            // Left ledger + modifier bar + damage slider panel.
-            if (new Rect(12, 12, 298, 206).Contains(guiPos)) return true;
-            // Top-center room/mode switcher.
-            float rw = 468f;
-            float rx = (Screen.width - rw) * 0.5f;
+            float scale = Mathf.Max(0.5f, _lastUiScale);
+            float vw = Screen.width / scale;
+            Vector2 guiPos = new Vector2(screenPos.x / scale, (Screen.height - screenPos.y) / scale);
+            float leftH = _showTuningDrawer ? 360f : 220f;
+            if (new Rect(12, 12, 306, leftH).Contains(guiPos)) return true;
+            float rw = 476f;
+            float rx = (vw - rw) * 0.5f;
             if (new Rect(rx - 4, 12, rw + 8, 72).Contains(guiPos)) return true;
-            // Top-right timer/controls.
-            if (new Rect(Screen.width - 250, 12, 238, 94).Contains(guiPos)) return true;
+            if (new Rect(vw - 252, 12, 240, 122).Contains(guiPos)) return true;
             return false;
         }
 
@@ -1354,39 +1435,56 @@ namespace BallKick.Game
         private void OnGUI()
         {
             EnsureGuiStyles();
+            float uiScale = Mathf.Clamp(Screen.height / 1080f, 0.72f, 1.65f);
+            _lastUiScale = uiScale;
+            Matrix4x4 prevMatrix = GUI.matrix;
+            GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(uiScale, uiScale, 1f));
+            float vw = Screen.width / uiScale;
+            float vh = Screen.height / uiScale;
+
             if (!_mockModeEnabled || World == null)
             {
                 float pw = 480f;
                 float ph = 136f;
-                float px = (Screen.width - pw) * 0.5f;
-                float py = (Screen.height - ph) * 0.5f;
-                DrawRect(new Rect(px, py, pw, ph), Palette.HudPanelBg);
+                float px = (vw - pw) * 0.5f;
+                float py = (vh - ph) * 0.5f;
+                DrawRect(new Rect(px, py, pw, ph), new Color(0.08f, 0.07f, 0.06f, 0.94f));
                 GUI.Label(new Rect(px, py + 22, pw, 36), "BALL-KICK SANDBOX INACTIVE", _bannerTitleStyle);
                 GUI.Label(new Rect(px + 20, py + 72, pw - 40, 44), "Set BALLKICK_MOCK_MODE=true (or copy .env.example to .env) to load offline mock arenas.", _smallStyle);
+                GUI.matrix = prevMatrix;
                 return;
             }
 
             var snap = World.CaptureSnapshot();
+            bool isDirty = Config != null && Config.IsTuningDirty;
+            bool rankedEligible = Config != null && Config.IsRunRankedEligible(Mathf.RoundToInt(Ledger.TotalDamageUsd));
 
             // Top-left goal & damage ledger card.
-            DrawRect(new Rect(16, 16, 290, 108), Palette.HudPanelBg);
+            DrawRect(new Rect(16, 16, 298, 110), new Color(0.10f, 0.09f, 0.08f, 0.88f));
             string goalText = _selectedMode == TrialMode.MaxDamageIn60s
                 ? $"{CurrentRoom.DisplayName} — 60s MAX DAMAGE"
                 : $"{CurrentRoom.DisplayName} — CLEAR {snap.BreakableTotalCount}";
-            GUI.Label(new Rect(28, 22, 266, 22), goalText, _headerStyle);
+            GUI.Label(new Rect(28, 22, 274, 22), goalText, _headerStyle);
             GUI.Label(new Rect(28, 44, 130, 30), $"{snap.ShatteredCount} / {snap.BreakableTotalCount}", _valueStyle);
-            GUI.Label(new Rect(156, 44, 140, 30), $"${Ledger.TotalDamageUsd:N0}", _valueStyle);
-            GUI.Label(new Rect(28, 82, 266, 22), $"Kicks: {snap.KicksTaken}  •  Max Chain: {Mathf.Max(1, Ledger.MaxChain)}  •  Grade: {DestructionLedgerReducer.ComputeGrade(Ledger.TotalDamageUsd, CurrentRoom.Par.GoldDamageUsd)}", _smallStyle);
+            GUI.Label(new Rect(156, 44, 148, 30), HudFormatter.FormatCurrencyUsd(Ledger.TotalDamageUsd), _valueStyle);
+            GUI.Label(new Rect(28, 80, 274, 20), $"Kicks: {snap.KicksTaken}  •  Max Chain: {HudFormatter.FormatMultiplier(Mathf.Max(1, Ledger.MaxChain))}  •  Grade: {DestructionLedgerReducer.ComputeGrade(Ledger.TotalDamageUsd, CurrentRoom.Par.GoldDamageUsd)}", _smallStyle);
+
+            // Compact eligibility badge.
+            Color badgeColor = rankedEligible ? Palette.HudSuccessGreen : Palette.HudAccentGold;
+            Color prevSmall = _smallStyle.normal.textColor;
+            _smallStyle.normal.textColor = badgeColor;
+            GUI.Label(new Rect(28, 102, 274, 20), HudFormatter.FormatEligibilityBadge(isDirty), _smallStyle);
+            _smallStyle.normal.textColor = prevSmall;
 
             // Top-center room & mode switcher.
-            float rw = 468f;
-            float rx = (Screen.width - rw) * 0.5f;
-            DrawRect(new Rect(rx, 16, rw, 64), Palette.HudPanelBg);
+            float rw = 476f;
+            float rx = (vw - rw) * 0.5f;
+            DrawRect(new Rect(rx, 16, rw, 64), new Color(0.10f, 0.09f, 0.08f, 0.88f));
             for (int i = 0; i < _rooms.Count; i++)
             {
                 bool active = i == CurrentRoomIndex;
                 string lbl = active ? $"[{_rooms[i].DisplayName}]" : _rooms[i].DisplayName;
-                if (GUI.Button(new Rect(rx + 8 + i * 152, 22, 146, 24), lbl, _buttonStyle))
+                if (GUI.Button(new Rect(rx + 8 + i * 155, 22, 149, 24), lbl, _buttonStyle))
                 {
                     LoadRoom(i, _selectedMode);
                 }
@@ -1400,96 +1498,134 @@ namespace BallKick.Game
             // Compact ball-modifier loadout bar (single-verb; zero extra gameplay buttons).
             string[] presets = { "plain", "ballistic", "armored", "explosive" };
             string[] presetLabels = { "Plain", "Ballistic", "Armored", "Explosive" };
-            DrawRect(new Rect(16, 130, 290, 32), Palette.HudPanelBg);
+            DrawRect(new Rect(16, 132, 298, 32), new Color(0.10f, 0.09f, 0.08f, 0.88f));
             for (int m = 0; m < presets.Length; m++)
             {
                 bool active = ActiveModifierPreset == presets[m];
-                if (GUI.Button(new Rect(20 + m * 71, 134, 68, 24), active ? $"[{presetLabels[m]}]" : presetLabels[m], _buttonStyle))
+                if (GUI.Button(new Rect(20 + m * 73, 136, 70, 24), active ? $"[{presetLabels[m]}]" : presetLabels[m], _buttonStyle))
                 {
                     SetModifierPreset(presets[m]);
                 }
             }
 
             // Damage / blast scale slider.
-            DrawRect(new Rect(16, 168, 290, 44), Palette.HudPanelBg);
+            DrawRect(new Rect(16, 170, 298, 44), new Color(0.10f, 0.09f, 0.08f, 0.88f));
             float baseBlastM = Modifiers.ComputeEffectiveParams(true).ExplosiveRadiusCm / 100f;
             string sliderLabel = baseBlastM > 0f
-                ? $"Damage: {DamageScale:0.00}x  (Blast {(baseBlastM * DamageScale):0.0}m)"
-                : $"Damage / Impact Scale: {DamageScale:0.00}x";
-            GUI.Label(new Rect(24, 171, 274, 18), sliderLabel, _receiptStyle);
-            float newScale = GUI.HorizontalSlider(new Rect(24, 192, 274, 16), DamageScale, 0.25f, 2.0f);
+                ? $"Damage: {Mathf.RoundToInt(DamageScale * 100f)}%  (Blast {(baseBlastM * DamageScale):0.0}m)"
+                : $"Damage / Impact Scale: {Mathf.RoundToInt(DamageScale * 100f)}%";
+            GUI.Label(new Rect(24, 173, 282, 18), sliderLabel, _receiptStyle);
+            float newScale = GUI.HorizontalSlider(new Rect(24, 194, 282, 16), DamageScale, 0.25f, 2.0f);
             if (!Mathf.Approximately(newScale, DamageScale))
             {
                 DamageScale = Mathf.Round(newScale * 20f) / 20f;
                 if (World != null) World.DamageScale = DamageScale;
+                if (Config != null && !Mathf.Approximately(DamageScale, 1.0f)) Config.MarkTuningDirty();
+            }
+
+            // Optional collapsible Ball & Physics live bank-shot tuning drawer.
+            if (_showTuningDrawer && Config != null)
+            {
+                DrawRect(new Rect(16, 220, 298, 134), new Color(0.08f, 0.07f, 0.06f, 0.94f));
+                GUI.Label(new Rect(24, 224, 282, 18), "Ball & Physics Tuning (sets Practice mode)", _headerStyle);
+                var bp = Config.BankPhysics;
+                int wallPct = Mathf.RoundToInt(GUI.HorizontalSlider(new Rect(150, 248, 148, 16), bp.WallRestitutionPct, 20, 95));
+                GUI.Label(new Rect(24, 245, 124, 18), $"Wall Bounce: {wallPct}%", _receiptStyle);
+                int fricPct = Mathf.RoundToInt(GUI.HorizontalSlider(new Rect(150, 272, 148, 16), bp.FloorFrictionPct, 5, 80));
+                GUI.Label(new Rect(24, 269, 124, 18), $"Floor Friction: {fricPct}%", _receiptStyle);
+                int dragPct = Mathf.RoundToInt(GUI.HorizontalSlider(new Rect(150, 296, 148, 16), bp.LinearDragPctPerSec, 5, 80));
+                GUI.Label(new Rect(24, 293, 124, 18), $"Linear Drag: {dragPct}%", _receiptStyle);
+                if (wallPct != bp.WallRestitutionPct || fricPct != bp.FloorFrictionPct || dragPct != bp.LinearDragPctPerSec)
+                {
+                    Config.SetBankPhysics(new BankPhysicsTuning(wallPct, fricPct, dragPct, bp.AngularDragPctPerSec, bp.RestSpeedThresholdCmPerSec), markDirty: true);
+                }
+                if (GUI.Button(new Rect(24, 320, 278, 24), "Reset Physics & Damage to Defaults", _buttonStyle))
+                {
+                    DamageScale = 1.0f;
+                    if (World != null) World.DamageScale = 1.0f;
+                    Config.ResetTuningToDefaults();
+                    if (World != null) World.ApplyBankPhysicsTuning(Config.BankPhysics);
+                }
             }
 
             // Top-right timer & controls.
-            DrawRect(new Rect(Screen.width - 246, 16, 230, 86), Palette.HudPanelBg);
+            DrawRect(new Rect(vw - 248, 16, 232, 114), new Color(0.10f, 0.09f, 0.08f, 0.88f));
             Color prevColor = _valueStyle.normal.textColor;
             _valueStyle.normal.textColor = snap.TimeRemainingSeconds < 10f ? Palette.HudDangerRed : Palette.HudTextLight;
-            GUI.Label(new Rect(Screen.width - 234, 22, 110, 32), $"{snap.TimeRemainingSeconds:0.0}s", _valueStyle);
+            GUI.Label(new Rect(vw - 236, 22, 110, 32), HudFormatter.FormatSeconds(snap.TimeRemainingSeconds), _valueStyle);
             _valueStyle.normal.textColor = prevColor;
 
-            if (GUI.Button(new Rect(Screen.width - 118, 24, 90, 26), "Restart (R)", _buttonStyle)) RestartDemo();
-            if (GUI.Button(new Rect(Screen.width - 234, 62, 206, 26), ReduceMotion ? "Reduce Motion: ON (M)" : "Reduce Motion: OFF (M)", _buttonStyle)) ReduceMotion = !ReduceMotion;
+            if (GUI.Button(new Rect(vw - 120, 24, 92, 26), "Restart (R)", _buttonStyle)) RestartDemo();
+            if (GUI.Button(new Rect(vw - 236, 60, 208, 24), ReduceMotion ? "Reduce Motion: ON (M)" : "Reduce Motion: OFF (M)", _buttonStyle)) ReduceMotion = !ReduceMotion;
+            if (GUI.Button(new Rect(vw - 236, 88, 208, 24), _showTuningDrawer ? "Hide Ball & Physics" : "Ball & Physics Tuning", _buttonStyle)) _showTuningDrawer = !_showTuningDrawer;
 
             // Charge bar while aiming.
             if (IsCharging)
             {
                 float bw = 300f;
-                float bx = (Screen.width - bw) * 0.5f;
-                float by = Screen.height - 96f;
-                DrawRect(new Rect(bx - 10, by - 28, bw + 20, 62), Palette.HudPanelBg);
-                GUI.Label(new Rect(bx, by - 24, bw, 20), IsInCancelZone ? "RELEASE TO CANCEL" : $"CHARGE {Mathf.RoundToInt(CurrentCharge01 * 100)}%  •  Spin {CurrentSpin:+0.0;-0.0;0.0}", _smallStyle);
+                float bx = (vw - bw) * 0.5f;
+                float by = vh - 96f;
+                DrawRect(new Rect(bx - 10, by - 28, bw + 20, 62), new Color(0.08f, 0.07f, 0.06f, 0.90f));
+                GUI.Label(new Rect(bx, by - 24, bw, 20), IsInCancelZone ? "RELEASE TO CANCEL" : $"CHARGE {Mathf.RoundToInt(CurrentCharge01 * 100)}%  •  Spin {Mathf.RoundToInt(CurrentSpin * 100f)}%", _smallStyle);
                 DrawRect(new Rect(bx, by, bw, 18), Palette.ShadowDeep);
                 DrawRect(new Rect(bx, by, bw * CurrentCharge01, 18), IsInCancelZone ? Palette.ArcCancel : Palette.ArcActive);
                 DrawRect(new Rect(bx + bw * _kickBuilder.CancelThreshold, by - 2, 2, 22), Palette.HudDangerRed);
             }
 
             // Bottom control hint.
-            DrawRect(new Rect((Screen.width - 660) * 0.5f, Screen.height - 34, 660, 24), Palette.HudPanelBg);
-            GUI.Label(new Rect((Screen.width - 660) * 0.5f, Screen.height - 33, 660, 22), "Hold LMB + Drag (or A/D + Space) Kick  •  1/2/3 Rooms  •  Q/E Spin  •  RMB/Esc Cancel  •  C Recall  •  R Restart", _smallStyle);
+            DrawRect(new Rect((vw - 680) * 0.5f, vh - 34, 680, 24), new Color(0.08f, 0.07f, 0.06f, 0.90f));
+            GUI.Label(new Rect((vw - 680) * 0.5f, vh - 33, 680, 22), "Hold LMB + Drag (or A/D + Space) Kick  •  1/2/3 Rooms  •  Q/E Spin  •  RMB/Esc Cancel  •  C Recall  •  R Restart", _smallStyle);
 
             if (_toastTimer > 0f && !string.IsNullOrEmpty(_lastToast))
             {
-                DrawRect(new Rect((Screen.width - 360) * 0.5f, 92, 360, 30), Palette.HudPanelBg);
-                GUI.Label(new Rect((Screen.width - 360) * 0.5f, 96, 360, 22), _lastToast, _headerStyle);
+                DrawRect(new Rect((vw - 380) * 0.5f, 92, 380, 30), new Color(0.08f, 0.07f, 0.06f, 0.92f));
+                GUI.Label(new Rect((vw - 380) * 0.5f, 96, 380, 22), _lastToast, _headerStyle);
             }
 
-            // Summary banner with itemized collateral damage receipt & medal.
+            // High-contrast summary banner with crisp border, itemized collateral damage receipt & eligibility badge.
             if (snap.RunState == RunState.Won || snap.RunState == RunState.Lost)
             {
                 long elapsedMs = (long)Mathf.Round((World.RoundDurationSeconds - snap.TimeRemainingSeconds) * 1000f);
                 var receipt = Ledger.BuildReceipt(elapsedMs, snap.KicksTaken, CurrentRoom.Par.GoldDamageUsd);
-                float mw = 460f;
-                float mh = 290f;
-                float mx = (Screen.width - mw) * 0.5f;
-                float my = (Screen.height - mh) * 0.5f;
-                DrawRect(new Rect(mx, my, mw, mh), Palette.HudPanelBg);
-
+                float mw = 480f;
+                float mh = 316f;
+                float mx = (vw - mw) * 0.5f;
+                float my = (vh - mh) * 0.5f;
                 bool cleared = snap.RunState == RunState.Won || _selectedMode == TrialMode.MaxDamageIn60s;
-                _bannerTitleStyle.normal.textColor = cleared ? Palette.HudSuccessGreen : Palette.HudDangerRed;
+                Color borderCol = cleared ? Palette.HudAccentGold : Palette.HudDangerRed;
+
+                // Crisp border + high-opacity dark backing so receipt stays crisp over dark furniture.
+                DrawRect(new Rect(mx - 3, my - 3, mw + 6, mh + 6), borderCol);
+                DrawRect(new Rect(mx, my, mw, mh), new Color(0.08f, 0.07f, 0.06f, 0.96f));
+
+                _bannerTitleStyle.normal.textColor = cleared ? Palette.HudAccentGold : Palette.HudDangerRed;
                 GUI.Label(new Rect(mx, my + 14, mw, 38), cleared ? $"{CurrentRoom.DisplayName} — {Trial.Medal} MEDAL" : "TIME UP!", _bannerTitleStyle);
                 string splitStr = Trial.PersonalBestSplitDeltaSeconds.HasValue
-                    ? $"PB Δ {Trial.PersonalBestSplitDeltaSeconds.Value:+0.0;-0.0;0.0}s"
+                    ? $"PB Δ {HudFormatter.FormatSignedDeltaSeconds(Trial.PersonalBestSplitDeltaSeconds.Value)}"
                     : "No PB yet";
-                GUI.Label(new Rect(mx + 16, my + 56, mw - 32, 22), $"Damage: ${receipt.TotalDamageUsd:N0} (Base ${receipt.BaseDamageUsd:N0})  •  Grade {receipt.Grade}  •  {splitStr}", _smallStyle);
+                GUI.Label(new Rect(mx + 16, my + 56, mw - 32, 22), $"Damage: {HudFormatter.FormatCurrencyUsd(receipt.TotalDamageUsd)} (Base {HudFormatter.FormatCurrencyUsd(receipt.BaseDamageUsd)})  •  Grade {receipt.Grade}  •  {splitStr}", _smallStyle);
+
+                prevSmall = _smallStyle.normal.textColor;
+                _smallStyle.normal.textColor = rankedEligible ? Palette.HudSuccessGreen : Palette.HudAccentGold;
+                GUI.Label(new Rect(mx + 16, my + 78, mw - 32, 20), HudFormatter.FormatEligibilityBadge(isDirty), _smallStyle);
+                _smallStyle.normal.textColor = prevSmall;
 
                 int maxLines = Mathf.Min(6, receipt.ItemizedReceipt.Count);
                 for (int i = 0; i < maxLines; i++)
                 {
                     var item = receipt.ItemizedReceipt[i];
-                    GUI.Label(new Rect(mx + 28, my + 86 + i * 22, mw - 56, 20), $"• {item.Label}  ({item.Multiplier:0.0}x)  +${item.DamageUsd:N0}", _receiptStyle);
+                    GUI.Label(new Rect(mx + 28, my + 106 + i * 22, mw - 56, 20), $"• {item.Label}  ({HudFormatter.FormatMultiplier(item.Multiplier)})  +{HudFormatter.FormatCurrencyUsd(item.DamageUsd)}", _receiptStyle);
                 }
 
-                if (GUI.Button(new Rect(mx + 34, my + mh - 48, 180, 34), "Play Again (R)", _buttonStyle)) RestartDemo();
+                if (GUI.Button(new Rect(mx + 34, my + mh - 48, 184, 34), "Play Again (R)", _buttonStyle)) RestartDemo();
                 int nextIdx = (CurrentRoomIndex + 1) % _rooms.Count;
-                if (GUI.Button(new Rect(mx + mw - 214, my + mh - 48, 180, 34), $"Next: {_rooms[nextIdx].DisplayName}", _buttonStyle))
+                if (GUI.Button(new Rect(mx + mw - 218, my + mh - 48, 184, 34), $"Next: {_rooms[nextIdx].DisplayName}", _buttonStyle))
                 {
                     LoadRoom(nextIdx, _selectedMode);
                 }
             }
+
+            GUI.matrix = prevMatrix;
         }
     }
 }

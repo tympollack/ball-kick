@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using BallKick.SimCore.Ball;
 using BallKick.SimCore.Clock;
 using BallKick.SimCore.Commands;
+using BallKick.SimCore.Config;
 using BallKick.SimCore.Materials;
 using BallKick.SimCore.Math;
 using BallKick.SimCore.Modifiers;
@@ -37,6 +38,7 @@ namespace BallKick.SimCore.Simulation
         public SurfaceMaterialMatrix Materials { get; }
         public BallPhysicsConfig BallConfig { get; }
         public BallModifierPipeline ActiveModifiers { get; } = new BallModifierPipeline();
+        public BankPhysicsTuning? ActiveBankTuning { get; private set; }
         public float DamageScale { get; set; } = 1.0f;
         public RoomBounds Bounds { get; }
         public SimVec3 TeePosition { get; }
@@ -209,6 +211,14 @@ namespace BallKick.SimCore.Simulation
             return true;
         }
 
+        public void ApplyBankPhysicsTuning(BankPhysicsTuning tuning)
+        {
+            ActiveBankTuning = tuning;
+            BallConfig.AirDrag = tuning.LinearDragPerSec;
+            BallConfig.SpinDecay = tuning.AngularDragPerSec;
+            BallConfig.RestSpeedThresholdMps = tuning.RestSpeedThresholdMps;
+        }
+
         public void RecallBall()
         {
             ActiveModifiers.ResetFlightState();
@@ -331,6 +341,8 @@ namespace BallKick.SimCore.Simulation
             float r = BallConfig.RadiusMeters;
             var floorMat = Materials.Get(Bounds.FloorMaterialId);
             var wallMat = Materials.Get(Bounds.WallMaterialId);
+            float wallRestitution = ActiveBankTuning.HasValue ? ActiveBankTuning.Value.WallRestitution : wallMat.Restitution;
+            float floorFriction = ActiveBankTuning.HasValue ? ActiveBankTuning.Value.FloorFriction : floorMat.RollingFriction;
             bool rebound = false;
 
             if (pos.Y < Bounds.Min.Y + r)
@@ -338,7 +350,7 @@ namespace BallKick.SimCore.Simulation
                 float impact = System.Math.Abs(vel.Y);
                 pos = new SimVec3(pos.X, Bounds.Min.Y + r, pos.Z);
                 float nextVy = impact > 1.0f ? impact * floorMat.Restitution : 0f;
-                float damp = System.Math.Max(0f, 1f - (floorMat.RollingFriction * dt * 2.4f));
+                float damp = System.Math.Max(0f, 1f - (floorFriction * dt * 2.4f));
                 vel = new SimVec3(vel.X * damp, nextVy, vel.Z * damp);
                 if (impact > 1.0f)
                 {
@@ -353,7 +365,7 @@ namespace BallKick.SimCore.Simulation
             {
                 float impact = System.Math.Abs(vel.Y);
                 pos = new SimVec3(pos.X, Bounds.Max.Y - r, pos.Z);
-                vel = new SimVec3(vel.X, -impact * wallMat.Restitution, vel.Z);
+                vel = new SimVec3(vel.X, -impact * wallRestitution, vel.Z);
                 rebound = true;
                 if (emitEvents)
                 {
@@ -365,7 +377,7 @@ namespace BallKick.SimCore.Simulation
             {
                 float impact = System.Math.Abs(vel.X);
                 pos = new SimVec3(Bounds.Min.X + r, pos.Y, pos.Z);
-                vel = new SimVec3(impact * wallMat.Restitution, vel.Y, vel.Z);
+                vel = new SimVec3(impact * wallRestitution, vel.Y, vel.Z);
                 rebound = true;
                 if (emitEvents)
                 {
@@ -376,7 +388,7 @@ namespace BallKick.SimCore.Simulation
             {
                 float impact = System.Math.Abs(vel.X);
                 pos = new SimVec3(Bounds.Max.X - r, pos.Y, pos.Z);
-                vel = new SimVec3(-impact * wallMat.Restitution, vel.Y, vel.Z);
+                vel = new SimVec3(-impact * wallRestitution, vel.Y, vel.Z);
                 rebound = true;
                 if (emitEvents)
                 {
@@ -388,7 +400,7 @@ namespace BallKick.SimCore.Simulation
             {
                 float impact = System.Math.Abs(vel.Z);
                 pos = new SimVec3(pos.X, pos.Y, Bounds.Min.Z + r);
-                vel = new SimVec3(vel.X, vel.Y, impact * wallMat.Restitution);
+                vel = new SimVec3(vel.X, vel.Y, impact * wallRestitution);
                 rebound = true;
                 if (emitEvents)
                 {
@@ -399,7 +411,7 @@ namespace BallKick.SimCore.Simulation
             {
                 float impact = System.Math.Abs(vel.Z);
                 pos = new SimVec3(pos.X, pos.Y, Bounds.Max.Z - r);
-                vel = new SimVec3(vel.X, vel.Y, -impact * wallMat.Restitution);
+                vel = new SimVec3(vel.X, vel.Y, -impact * wallRestitution);
                 rebound = true;
                 if (emitEvents)
                 {
