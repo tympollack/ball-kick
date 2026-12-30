@@ -1,0 +1,40 @@
+---
+title: Local Setup
+description: Run Ball-Kick offline fixtures, boundary checks, and tests with zero live secrets.
+---
+
+# Local Setup (Offline Mock Mode)
+
+You can validate *Ball-Kick* fixtures and repository boundaries completely offline using Node.js 22+.
+
+## 1. Copy Environment Defaults
+
+```bash
+cp .env.example .env
+```
+
+`.env.example` sets `BALLKICK_MOCK_MODE=true` and leaves all live secrets empty.
+
+## 2. Run Boundary and Fixture Checks
+
+```bash
+node scripts/check_boundaries.mjs
+node scripts/seed_mock.mjs
+node --test scripts/tests/*.test.mjs
+```
+
+All three commands make zero network requests and run against `fixtures/mock/`.
+
+## 3. Connect to sunshade-docs
+
+Register `ball-kick` in the central documentation portal:
+
+```bash
+npm run docs:add -- --repo https://github.com/tympollack/ball-kick.git --slug ball-kick
+```
+
+The portal (`docs.sunshade.icu`) also tracks active repositories in `repos.json` and compiles markdown from `docs/` and root docs files.
+
+## 4. Live Staging Environments
+
+To connect later phases to live services, set `BALLKICK_MOCK_MODE=false` and configure `-stag` URLs (`hub-stag.sunshade.icu`, staging Supabase, and staging R2 bucket). Never commit `.env`.
