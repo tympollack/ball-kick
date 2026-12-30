@@ -12,6 +12,9 @@ google-services.json
 GoogleService-Info.plist
 
 # Unity generated & build outputs (check both root and unity/ subfolder)
+unity/*.csproj
+unity/*.sln
+unity/*.slnx
 [Ll]ibrary/
 [Tt]emp/
 [Oo]bj/
