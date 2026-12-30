@@ -17,6 +17,7 @@ namespace BallKick.SimCore.Simulation
         WallBounce,
         PropBounced,
         PropShattered,
+        ExplosionDetonated,
         BallRecalled,
         RunStarted,
         RunWon,

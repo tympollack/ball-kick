@@ -160,4 +160,40 @@ public sealed class UpgradesHazardsTests
         Assert.Equal("armored_heavy", restored.EquippedModifierId);
         Assert.Equal("skin_electric_cyan", restored.EquippedCosmeticSkinId);
     }
+
+    [Fact]
+    public void ExplosiveBallDetonatesInWorldAndShattersMultipleNearbyProps()
+    {
+        var w = Simulation.SimulationWorld.CreateLivingRoomDemo();
+        w.ActiveModifiers.AddModifier(BallModifierConfig.CreateExplosiveRelease());
+
+        // Aim at coffee table center; blast radius 2.8m should shatter multiple props at once.
+        w.ApplyKick(new Commands.KickCommand(new SimVec3(0f, 0.28f, 1f), 0.9f, SimVec3.Zero, 0, 1));
+        w.StepTicks(90);
+        var events = w.DrainEvents();
+
+        Assert.Contains(events, e => e.Type == Simulation.SimEventType.ExplosionDetonated);
+        Assert.True(w.GetShatteredCount() >= 3, $"Expected explosive blast to shatter >= 3 props, got {w.GetShatteredCount()}");
+    }
+
+    [Fact]
+    public void BallisticWorldLaunchExceedsPlainSpeedAndPiercesThreeGlassPanels()
+    {
+        var room = new Simulation.RoomBounds(new SimVec3(-3f, 0f, -1f), new SimVec3(3f, 3f, 10f));
+        var panes = new[]
+        {
+            new Simulation.PropDefinition("g1", "Glass 1", "glass", new SimVec3(0f, 0.5f, 2.0f), new SimVec3(0.8f, 0.8f, 0.08f), 10000, true),
+            new Simulation.PropDefinition("g2", "Glass 2", "glass", new SimVec3(0f, 0.5f, 3.5f), new SimVec3(0.8f, 0.8f, 0.08f), 10000, true),
+            new Simulation.PropDefinition("g3", "Glass 3", "glass", new SimVec3(0f, 0.5f, 5.0f), new SimVec3(0.8f, 0.8f, 0.08f), 10000, true),
+        };
+        var w = new Simulation.SimulationWorld(1, room, new SimVec3(0f, 0.35f, 0.2f), panes);
+        w.ActiveModifiers.AddModifier(BallModifierConfig.CreateBallisticDrive());
+
+        w.ApplyKick(new Commands.KickCommand(new SimVec3(0f, 0.1f, 1f), 0.95f, SimVec3.Zero, 0, 1));
+        var launched = w.DrainEvents().Find(e => e.Type == Simulation.SimEventType.KickLaunched);
+        Assert.True(launched.ImpactSpeedMps > 24f, $"Expected boosted ballistic speed > 24 m/s, got {launched.ImpactSpeedMps}");
+
+        w.StepTicks(90);
+        Assert.Equal(3, w.GetShatteredCount());
+    }
 }
