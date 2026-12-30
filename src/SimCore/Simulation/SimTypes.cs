@@ -32,6 +32,7 @@ namespace BallKick.SimCore.Simulation
         public float ImpactSpeedMps { get; }
         public int ComboMultiplier { get; }
         public int CostDeltaCents { get; }
+        public long KickId { get; }
 
         public SimEvent(
             long tick,
@@ -40,7 +41,8 @@ namespace BallKick.SimCore.Simulation
             SimVec3 position,
             float impactSpeedMps,
             int comboMultiplier,
-            int costDeltaCents)
+            int costDeltaCents,
+            long kickId = 0)
         {
             Tick = tick;
             Type = type;
@@ -49,6 +51,7 @@ namespace BallKick.SimCore.Simulation
             ImpactSpeedMps = impactSpeedMps;
             ComboMultiplier = comboMultiplier;
             CostDeltaCents = costDeltaCents;
+            KickId = kickId;
         }
     }
 
@@ -61,6 +64,7 @@ namespace BallKick.SimCore.Simulation
         public SimVec3 HalfExtents { get; }
         public int ReplacementCostCents { get; }
         public bool IsBreakable { get; }
+        public float? BreakSpeedMps { get; }
 
         public PropDefinition(
             string propId,
@@ -69,7 +73,8 @@ namespace BallKick.SimCore.Simulation
             SimVec3 center,
             SimVec3 halfExtents,
             int replacementCostCents,
-            bool isBreakable)
+            bool isBreakable,
+            float? breakSpeedMps = null)
         {
             PropId = propId;
             Name = name;
@@ -78,6 +83,7 @@ namespace BallKick.SimCore.Simulation
             HalfExtents = halfExtents;
             ReplacementCostCents = replacementCostCents;
             IsBreakable = isBreakable;
+            BreakSpeedMps = breakSpeedMps;
         }
     }
 
