@@ -36,6 +36,7 @@ namespace BallKick.Game
         private float _baseFov = 58f;
 
         private readonly Dictionary<string, GameObject> _propObjects = new Dictionary<string, GameObject>();
+        private readonly Dictionary<string, Material> _shardMaterials = new Dictionary<string, Material>();
         private readonly List<GameObject> _arcDots = new List<GameObject>();
         private readonly List<ShardInstance> _shardPool = new List<ShardInstance>();
         private readonly List<Material> _runtimeMaterials = new List<Material>();
@@ -44,7 +45,9 @@ namespace BallKick.Game
         private Material _arcDotActiveMat;
         private Material _arcDotCancelMat;
 
+        private bool _mockModeEnabled;
         private Vector2 _dragStartScreen;
+        private Vector2 _currentPointerDrag;
         private bool _pointerCharging;
         private bool _keyboardCharging;
         private float _keyboardCharge01;
@@ -88,10 +91,59 @@ namespace BallKick.Game
             host.AddComponent<BallKickDemoController>();
         }
 
+        private static bool IsMockModeOptedIn()
+        {
+            string envVal = Environment.GetEnvironmentVariable("BALLKICK_MOCK_MODE");
+            if (!string.IsNullOrWhiteSpace(envVal))
+            {
+                string norm = envVal.Trim().ToLowerInvariant();
+                return norm == "true" || norm == "1";
+            }
+
+            try
+            {
+                // Support local repo-root .env created from .env.example during offline Editor play.
+                string repoEnvPath = System.IO.Path.GetFullPath(System.IO.Path.Combine(Application.dataPath, "..", "..", ".env"));
+                if (System.IO.File.Exists(repoEnvPath))
+                {
+                    foreach (string line in System.IO.File.ReadAllLines(repoEnvPath))
+                    {
+                        string trimmed = line.Trim();
+                        if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith("#")) continue;
+                        int eq = trimmed.IndexOf('=');
+                        if (eq <= 0) continue;
+                        string key = trimmed.Substring(0, eq).Trim();
+                        if (!string.Equals(key, "BALLKICK_MOCK_MODE", StringComparison.Ordinal)) continue;
+                        string val = trimmed.Substring(eq + 1).Trim().ToLowerInvariant();
+                        return val == "true" || val == "1";
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // Fail closed when local .env cannot be read (e.g., WebGL/mobile sandboxes).
+            }
+
+            return false;
+        }
+
         private void Awake()
         {
             _litShader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
             _unlitShader = Shader.Find("Universal Render Pipeline/Unlit") ?? _litShader;
+            _mockModeEnabled = IsMockModeOptedIn();
+
+            if (!_mockModeEnabled)
+            {
+                _cam = Camera.main;
+                if (_cam != null)
+                {
+                    _cam.clearFlags = CameraClearFlags.SolidColor;
+                    _cam.backgroundColor = Palette.ShadowDeep;
+                }
+                RenderSettings.skybox = null;
+                return;
+            }
 
             World = SimulationWorld.CreateLivingRoomDemo(seed: 104729);
             SetupLightingAndCamera();
@@ -332,14 +384,16 @@ namespace BallKick.Game
                 }
                 else if (p.PropId == "lr_coffee_table_glass")
                 {
-                    CreateBox("GlassTop", root.transform, new Vector3(0f, size.y * 0.32f, 0f), new Vector3(size.x, 0.08f, size.z), glassMat, shadow: false);
+                    // Tabletop root sits at y=0.61m (exact glass collider height); legs descend to y=0.
+                    CreateBox("GlassTop", root.transform, Vector3.zero, new Vector3(size.x, size.y, size.z), glassMat, shadow: false);
                     float lx = size.x * 0.42f;
                     float lz = size.z * 0.4f;
-                    float legH = size.y * 0.88f;
-                    CreateBox("LegFL", root.transform, new Vector3(-lx, -size.y * 0.08f, -lz), new Vector3(0.08f, legH, 0.08f), walnutMat);
-                    CreateBox("LegFR", root.transform, new Vector3(lx, -size.y * 0.08f, -lz), new Vector3(0.08f, legH, 0.08f), walnutMat);
-                    CreateBox("LegBL", root.transform, new Vector3(-lx, -size.y * 0.08f, lz), new Vector3(0.08f, legH, 0.08f), walnutMat);
-                    CreateBox("LegBR", root.transform, new Vector3(lx, -size.y * 0.08f, lz), new Vector3(0.08f, legH, 0.08f), walnutMat);
+                    float legH = p.Center.Y - (size.y * 0.5f);
+                    float legY = -(size.y * 0.5f) - (legH * 0.5f);
+                    CreateBox("LegFL", root.transform, new Vector3(-lx, legY, -lz), new Vector3(0.08f, legH, 0.08f), walnutMat);
+                    CreateBox("LegFR", root.transform, new Vector3(lx, legY, -lz), new Vector3(0.08f, legH, 0.08f), walnutMat);
+                    CreateBox("LegBL", root.transform, new Vector3(-lx, legY, lz), new Vector3(0.08f, legH, 0.08f), walnutMat);
+                    CreateBox("LegBR", root.transform, new Vector3(lx, legY, lz), new Vector3(0.08f, legH, 0.08f), walnutMat);
                 }
                 else if (p.PropId == "lr_lamp_ceramic")
                 {
@@ -414,6 +468,11 @@ namespace BallKick.Game
 
         private void Update()
         {
+            if (!_mockModeEnabled || World == null)
+            {
+                return;
+            }
+
             if (_toastTimer > 0f)
             {
                 _toastTimer -= Time.unscaledDeltaTime;
@@ -428,6 +487,11 @@ namespace BallKick.Game
 
         private void FixedUpdate()
         {
+            if (!_mockModeEnabled || World == null)
+            {
+                return;
+            }
+
             if (_hitstopRemaining > 0f)
             {
                 _hitstopRemaining -= Time.fixedDeltaTime;
@@ -545,6 +609,7 @@ namespace BallKick.Game
             {
                 _pointerCharging = true;
                 _dragStartScreen = pointerPos;
+                _currentPointerDrag = Vector2.zero;
                 IsInCancelZone = true;
                 CurrentCharge01 = 0f;
             }
@@ -552,26 +617,28 @@ namespace BallKick.Game
             if (_pointerCharging && rightCancel)
             {
                 _pointerCharging = false;
+                _currentPointerDrag = Vector2.zero;
                 CurrentCharge01 = 0f;
                 IsInCancelZone = false;
                 ShowToast("Kick cancelled");
             }
             else if (_pointerCharging && pointerHeld)
             {
-                Vector2 drag = pointerPos - _dragStartScreen;
-                float rawLen = drag.magnitude;
-                CurrentCharge01 = Mathf.Clamp01(rawLen / _kickBuilder.MaxDragUnits);
-                IsInCancelZone = CurrentCharge01 < _kickBuilder.CancelThreshold;
-                if (rawLen > 1f)
+                _currentPointerDrag = pointerPos - _dragStartScreen;
+                var preview = _kickBuilder.PreviewFromDrag(_currentPointerDrag.x, _currentPointerDrag.y, CurrentSpin, explicitCancel: false, 0);
+                CurrentCharge01 = Mathf.Clamp01(_currentPointerDrag.magnitude / _kickBuilder.MaxDragUnits);
+                IsInCancelZone = preview.IsCancelled;
+                if (!preview.IsCancelled)
                 {
-                    CurrentAimX = Mathf.Clamp(drag.x / rawLen, -0.75f, 0.75f);
+                    CurrentAimX = preview.AimDir.X;
                 }
             }
             else if (_pointerCharging && pointerUp)
             {
                 _pointerCharging = false;
                 Vector2 drag = pointerPos - _dragStartScreen;
-                var cmd = _kickBuilder.BuildFromDrag(drag.x, Mathf.Abs(drag.y) + 20f, CurrentSpin, explicitCancel: false, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                _currentPointerDrag = Vector2.zero;
+                var cmd = _kickBuilder.BuildFromDrag(drag.x, drag.y, CurrentSpin, explicitCancel: false, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 if (!cmd.IsCancelled)
                 {
                     World.ApplyKick(cmd);
@@ -598,7 +665,7 @@ namespace BallKick.Game
             }
             float ny = 0.14f + (0.24f * CurrentCharge01);
             var dir = new SimVec3(CurrentAimX, ny, 1f).Normalized;
-            var spin = new SimVec3(0f, CurrentSpin, -0.15f * CurrentCharge01);
+            var spin = HoldAimKickBuilder.ComputeDefaultSpin(dir, CurrentSpin, CurrentCharge01);
             return new KickCommand(dir, Mathf.Max(0.1f, CurrentCharge01), spin, ts, id, false);
         }
 
@@ -613,7 +680,17 @@ namespace BallKick.Game
                 return;
             }
 
-            var previewCmd = BuildCurrentKeyboardKick(cancelled: false);
+            KickCommand previewCmd = _pointerCharging
+                ? _kickBuilder.PreviewFromDrag(_currentPointerDrag.x, _currentPointerDrag.y, CurrentSpin, explicitCancel: false, 0)
+                : BuildCurrentKeyboardKick(cancelled: false);
+            if (previewCmd.IsCancelled)
+            {
+                for (int i = 0; i < _arcDots.Count; i++)
+                {
+                    if (_arcDots[i].activeSelf) _arcDots[i].SetActive(false);
+                }
+                return;
+            }
             var pts = World.PredictAimArc(previewCmd, maxPoints: ArcDotCount, maxBounces: 2);
             Material dotMat = IsInCancelZone ? _arcDotCancelMat : _arcDotActiveMat;
 
@@ -677,10 +754,22 @@ namespace BallKick.Game
             }
         }
 
+        private Material GetOrCreateShardMaterial(Color color)
+        {
+            string key = ColorUtility.ToHtmlStringRGBA(color);
+            if (_shardMaterials.TryGetValue(key, out var cached) && cached != null)
+            {
+                return cached;
+            }
+            var mat = MakeLitMat($"Shard_{key}", color, smoothness: 0.45f, transparent: color.a < 0.99f);
+            _shardMaterials[key] = mat;
+            return mat;
+        }
+
         private void SpawnShatterBurst(Vector3 center, Color color, int count)
         {
             int spawned = 0;
-            var mat = MakeLitMat("ShardBurst", color, smoothness: 0.45f, transparent: color.a < 0.99f);
+            var mat = GetOrCreateShardMaterial(color);
             for (int i = 0; i < _shardPool.Count && spawned < count; i++)
             {
                 var shard = _shardPool[i];
@@ -885,6 +974,17 @@ namespace BallKick.Game
         private void OnGUI()
         {
             EnsureGuiStyles();
+            if (!_mockModeEnabled || World == null)
+            {
+                float pw = 480f;
+                float ph = 136f;
+                float px = (Screen.width - pw) * 0.5f;
+                float py = (Screen.height - ph) * 0.5f;
+                DrawRect(new Rect(px, py, pw, ph), Palette.HudPanelBg);
+                GUI.Label(new Rect(px, py + 22, pw, 36), "BALL-KICK SANDBOX INACTIVE", _bannerTitleStyle);
+                GUI.Label(new Rect(px + 20, py + 72, pw - 40, 44), "Set BALLKICK_MOCK_MODE=true (or copy .env.example to .env) to load offline Living Room mock props.", _smallStyle);
+                return;
+            }
             var snap = World.CaptureSnapshot();
 
             // Top-left goal & score card.

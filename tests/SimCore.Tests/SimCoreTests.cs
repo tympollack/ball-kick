@@ -106,12 +106,70 @@ public sealed class SimCoreTests
         Assert.True(glass.PassThroughOnShatter);
         Assert.InRange(glass.ShatterSpeedRetention, 0.7f, 0.95f);
 
-        // Aim a high-speed kick straight through the glass coffee table and verify speed retention.
+        // Aim a high-speed lofted kick directly into the glass tabletop (y=0.61m) and verify shatter.
         var w = SimulationWorld.CreateLivingRoomDemo();
-        w.ApplyKick(new KickCommand(new SimVec3(0f, 0.14f, 1f), 0.95f, SimVec3.Zero, 0, 1));
+        w.ApplyKick(new KickCommand(new SimVec3(0f, 0.28f, 1f), 0.95f, SimVec3.Zero, 0, 1));
         w.StepTicks(90);
         var events = w.DrainEvents();
         Assert.Contains(events, e => e.Type == SimEventType.PropShattered && e.PropId == "lr_coffee_table_glass");
+    }
+
+    [Fact]
+    public void LowCenteredKickPassesUnderGlassCoffeeTableWithoutShattering()
+    {
+        var w = SimulationWorld.CreateLivingRoomDemo();
+        w.ApplyKick(new KickCommand(new SimVec3(0f, 0.0f, 1f), 0.15f, SimVec3.Zero, 0, 1));
+        w.StepTicks(90);
+        var events = w.DrainEvents();
+        Assert.DoesNotContain(events, e => e.Type == SimEventType.PropShattered && e.PropId == "lr_coffee_table_glass");
+    }
+
+    [Fact]
+    public void RollingKickPreviewMatchesLiveTrajectoryAndDoesNotTruncateEarly()
+    {
+        var w = SimulationWorld.CreateLivingRoomDemo();
+        var cmd = new KickCommand(new SimVec3(0f, 0.05f, 1f), 0.12f, SimVec3.Zero, 0, 1);
+        var arc = w.PredictAimArc(cmd, maxPoints: 24, maxBounces: 2);
+        Assert.True(arc.Length >= 16, $"Expected rolling arc >= 16 samples, got {arc.Length}");
+
+        w.ApplyKick(cmd);
+        for (int i = 0; i < arc.Length; i++)
+        {
+            var expected = arc[i];
+            var actual = w.Ball.Position;
+            Assert.True(SimVec3.Distance(expected, actual) < 0.05f, $"Arc drift at sample {i}: expected={expected} actual={actual}");
+            w.StepTicks(2);
+        }
+    }
+
+    [Fact]
+    public void CenteredBackspinGivesUpwardLiftWithZeroLateralAcceleration()
+    {
+        var cfg = new BallPhysicsConfig();
+        var aim = new SimVec3(0f, 0.2f, 1f).Normalized;
+        var spin = HoldAimKickBuilder.ComputeDefaultSpin(aim, lateralSpin: 0f, charge01: 0.9f);
+        var vel = aim * 15f;
+        var accel = BallPhysicsModel.ComputeMagnusAcceleration(vel, spin, cfg);
+
+        Assert.True(System.Math.Abs(accel.X) < 1e-4f, $"Expected ~0 lateral accel, got {accel.X}");
+        Assert.True(accel.Y > 0f, $"Expected upward backspin lift, got {accel.Y}");
+    }
+
+    [Fact]
+    public void TimeoutFreezesWorldAndPreventsLateShotScoring()
+    {
+        var w = SimulationWorld.CreateLivingRoomDemo();
+        w.StartRun();
+        // Fast-forward to just 1 tick before 45s expiry.
+        w.StepTicks((60 * 45) - 1);
+        Assert.Equal(RunState.Running, w.RunState);
+
+        w.ApplyKick(new KickCommand(new SimVec3(0f, 0.28f, 1f), 0.95f, SimVec3.Zero, 0, 1));
+        w.StepTicks(120);
+
+        Assert.Equal(RunState.Lost, w.RunState);
+        Assert.Equal(0, w.GetShatteredCount());
+        Assert.Equal(0, w.TotalCostCents);
     }
 
     [Fact]

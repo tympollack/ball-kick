@@ -110,8 +110,8 @@ namespace BallKick.SimCore.Simulation
                     "lr_coffee_table_glass",
                     "Tempered Glass Coffee Table",
                     "glass",
-                    new SimVec3(0.0f, 0.42f, 3.1f),
-                    new SimVec3(0.85f, 0.36f, 0.52f),
+                    new SimVec3(0.0f, 0.61f, 3.1f),
+                    new SimVec3(0.85f, 0.05f, 0.52f),
                     24000,
                     isBreakable: true),
                 new PropDefinition(
@@ -291,9 +291,6 @@ namespace BallKick.SimCore.Simulation
             SimVec3 spin = command.SpinVec * 8.0f;
             float dt = Clock.FixedDeltaSeconds;
             int bounces = 0;
-            var floorMat = Materials.Get(Bounds.FloorMaterialId);
-            var wallMat = Materials.Get(Bounds.WallMaterialId);
-            float r = BallConfig.RadiusMeters;
 
             for (int step = 0; step < 240 && points.Count < maxPoints && bounces <= maxBounces; step++)
             {
@@ -308,33 +305,8 @@ namespace BallKick.SimCore.Simulation
                 spin *= System.Math.Max(0f, 1f - (BallConfig.SpinDecay * dt));
                 pos += vel * dt;
 
-                bool bounced = false;
-                if (pos.Y < Bounds.Min.Y + r)
-                {
-                    pos = new SimVec3(pos.X, Bounds.Min.Y + r, pos.Z);
-                    vel = new SimVec3(vel.X * (1f - floorMat.RollingFriction * 0.25f), -vel.Y * floorMat.Restitution, vel.Z * (1f - floorMat.RollingFriction * 0.25f));
-                    bounced = true;
-                }
-                if (pos.X < Bounds.Min.X + r)
-                {
-                    pos = new SimVec3(Bounds.Min.X + r, pos.Y, pos.Z);
-                    vel = new SimVec3(-vel.X * wallMat.Restitution, vel.Y, vel.Z);
-                    bounced = true;
-                }
-                else if (pos.X > Bounds.Max.X - r)
-                {
-                    pos = new SimVec3(Bounds.Max.X - r, pos.Y, pos.Z);
-                    vel = new SimVec3(-vel.X * wallMat.Restitution, vel.Y, vel.Z);
-                    bounced = true;
-                }
-                if (pos.Z > Bounds.Max.Z - r)
-                {
-                    pos = new SimVec3(pos.X, pos.Y, Bounds.Max.Z - r);
-                    vel = new SimVec3(vel.X, vel.Y, -vel.Z * wallMat.Restitution);
-                    bounced = true;
-                }
-
-                if (bounced)
+                bool rebound = ResolveRoomBounds(ref pos, ref vel, dt, emitEvents: false);
+                if (rebound)
                 {
                     bounces += 1;
                 }
@@ -343,8 +315,97 @@ namespace BallKick.SimCore.Simulation
             return points.ToArray();
         }
 
+        private bool ResolveRoomBounds(ref SimVec3 pos, ref SimVec3 vel, float dt, bool emitEvents)
+        {
+            float r = BallConfig.RadiusMeters;
+            var floorMat = Materials.Get(Bounds.FloorMaterialId);
+            var wallMat = Materials.Get(Bounds.WallMaterialId);
+            bool rebound = false;
+
+            if (pos.Y < Bounds.Min.Y + r)
+            {
+                float impact = System.Math.Abs(vel.Y);
+                pos = new SimVec3(pos.X, Bounds.Min.Y + r, pos.Z);
+                float nextVy = impact > 1.0f ? impact * floorMat.Restitution : 0f;
+                float damp = System.Math.Max(0f, 1f - (floorMat.RollingFriction * dt * 2.4f));
+                vel = new SimVec3(vel.X * damp, nextVy, vel.Z * damp);
+                if (impact > 1.0f)
+                {
+                    rebound = true;
+                    if (emitEvents && impact > 2.0f)
+                    {
+                        Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+                    }
+                }
+            }
+            else if (pos.Y > Bounds.Max.Y - r)
+            {
+                float impact = System.Math.Abs(vel.Y);
+                pos = new SimVec3(pos.X, Bounds.Max.Y - r, pos.Z);
+                vel = new SimVec3(vel.X, -impact * wallMat.Restitution, vel.Z);
+                rebound = true;
+                if (emitEvents)
+                {
+                    Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+                }
+            }
+
+            if (pos.X < Bounds.Min.X + r)
+            {
+                float impact = System.Math.Abs(vel.X);
+                pos = new SimVec3(Bounds.Min.X + r, pos.Y, pos.Z);
+                vel = new SimVec3(impact * wallMat.Restitution, vel.Y, vel.Z);
+                rebound = true;
+                if (emitEvents)
+                {
+                    Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+                }
+            }
+            else if (pos.X > Bounds.Max.X - r)
+            {
+                float impact = System.Math.Abs(vel.X);
+                pos = new SimVec3(Bounds.Max.X - r, pos.Y, pos.Z);
+                vel = new SimVec3(-impact * wallMat.Restitution, vel.Y, vel.Z);
+                rebound = true;
+                if (emitEvents)
+                {
+                    Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+                }
+            }
+
+            if (pos.Z < Bounds.Min.Z + r)
+            {
+                float impact = System.Math.Abs(vel.Z);
+                pos = new SimVec3(pos.X, pos.Y, Bounds.Min.Z + r);
+                vel = new SimVec3(vel.X, vel.Y, impact * wallMat.Restitution);
+                rebound = true;
+                if (emitEvents)
+                {
+                    Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+                }
+            }
+            else if (pos.Z > Bounds.Max.Z - r)
+            {
+                float impact = System.Math.Abs(vel.Z);
+                pos = new SimVec3(pos.X, pos.Y, Bounds.Max.Z - r);
+                vel = new SimVec3(vel.X, vel.Y, -impact * wallMat.Restitution);
+                rebound = true;
+                if (emitEvents)
+                {
+                    Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+                }
+            }
+
+            return rebound;
+        }
+
         private void StepInternal(float dt)
         {
+            if (RunState == RunState.Won || RunState == RunState.Lost)
+            {
+                return;
+            }
+
             if (RunState == RunState.Running)
             {
                 TimeRemainingSeconds = System.Math.Max(0f, TimeRemainingSeconds - dt);
@@ -352,6 +413,7 @@ namespace BallKick.SimCore.Simulation
                 {
                     RunState = RunState.Lost;
                     Emit(SimEventType.RunLost, null, _ball.Position, 0f, ComboMultiplier, 0);
+                    return;
                 }
             }
 
@@ -372,60 +434,9 @@ namespace BallKick.SimCore.Simulation
             spin *= System.Math.Max(0f, 1f - (BallConfig.SpinDecay * dt));
             pos += vel * dt;
 
-            // Room bounds collisions.
+            // Room bounds collisions (shared with PredictAimArc).
             float r = BallConfig.RadiusMeters;
-            var floorMat = Materials.Get(Bounds.FloorMaterialId);
-            var wallMat = Materials.Get(Bounds.WallMaterialId);
-
-            if (pos.Y < Bounds.Min.Y + r)
-            {
-                float impact = System.Math.Abs(vel.Y);
-                pos = new SimVec3(pos.X, Bounds.Min.Y + r, pos.Z);
-                float nextVy = impact > 1.0f ? impact * floorMat.Restitution : 0f;
-                float damp = System.Math.Max(0f, 1f - (floorMat.RollingFriction * dt * 2.4f));
-                vel = new SimVec3(vel.X * damp, nextVy, vel.Z * damp);
-                if (impact > 2.0f)
-                {
-                    Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
-                }
-            }
-            else if (pos.Y > Bounds.Max.Y - r)
-            {
-                float impact = System.Math.Abs(vel.Y);
-                pos = new SimVec3(pos.X, Bounds.Max.Y - r, pos.Z);
-                vel = new SimVec3(vel.X, -impact * wallMat.Restitution, vel.Z);
-                Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
-            }
-
-            if (pos.X < Bounds.Min.X + r)
-            {
-                float impact = System.Math.Abs(vel.X);
-                pos = new SimVec3(Bounds.Min.X + r, pos.Y, pos.Z);
-                vel = new SimVec3(impact * wallMat.Restitution, vel.Y, vel.Z);
-                Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
-            }
-            else if (pos.X > Bounds.Max.X - r)
-            {
-                float impact = System.Math.Abs(vel.X);
-                pos = new SimVec3(Bounds.Max.X - r, pos.Y, pos.Z);
-                vel = new SimVec3(-impact * wallMat.Restitution, vel.Y, vel.Z);
-                Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
-            }
-
-            if (pos.Z < Bounds.Min.Z + r)
-            {
-                float impact = System.Math.Abs(vel.Z);
-                pos = new SimVec3(pos.X, pos.Y, Bounds.Min.Z + r);
-                vel = new SimVec3(vel.X, vel.Y, impact * wallMat.Restitution);
-                Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
-            }
-            else if (pos.Z > Bounds.Max.Z - r)
-            {
-                float impact = System.Math.Abs(vel.Z);
-                pos = new SimVec3(pos.X, pos.Y, Bounds.Max.Z - r);
-                vel = new SimVec3(vel.X, vel.Y, -impact * wallMat.Restitution);
-                Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
-            }
+            ResolveRoomBounds(ref pos, ref vel, dt, emitEvents: true);
 
             // Prop AABB vs sphere collisions.
             for (int i = 0; i < _definitions.Count; i++)

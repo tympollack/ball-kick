@@ -89,6 +89,64 @@ namespace BallKick.SimCore.Commands
             MaxDragUnits = maxDragUnits > 1f ? maxDragUnits : 180f;
         }
 
+        /// <summary>
+        /// Computes unified kick spin from lateral side-spin and charge-scaled backspin
+        /// around the transverse axis perpendicular to aimDir and Up so centered shots
+        /// gain upward Magnus lift without spurious lateral bend.
+        /// </summary>
+        public static SimVec3 ComputeDefaultSpin(SimVec3 aimDir, float lateralSpin, float charge01)
+        {
+            SimVec3 dir = aimDir.SqrMagnitude > 1e-6f ? aimDir.Normalized : SimVec3.Forward;
+            SimVec3 transverse = SimVec3.Cross(dir, SimVec3.Up);
+            if (transverse.SqrMagnitude < 1e-6f)
+            {
+                transverse = new SimVec3(1f, 0f, 0f);
+            }
+            else
+            {
+                transverse = transverse.Normalized;
+            }
+
+            // Cross(spin, vel): for dir=(0,0,+1), transverse=Cross(+Z,+Y)=(-1,0,0),
+            // so Cross(+transverse, +Z) = (0, +1, 0) (pure upward backspin lift).
+            SimVec3 backspin = transverse * (0.15f * SimVec3.Clamp01(charge01));
+            float sideY = SimVec3.ClampFloat(lateralSpin, -1f, 1f);
+            return new SimVec3(
+                SimVec3.ClampFloat(backspin.X, -1f, 1f),
+                SimVec3.ClampFloat(sideY + backspin.Y, -1f, 1f),
+                SimVec3.ClampFloat(backspin.Z, -1f, 1f));
+        }
+
+        /// <summary>
+        /// Side-effect-free drag-to-kick conversion shared by aim preview and release
+        /// so the rendered arc matches the actual launched shot.
+        /// </summary>
+        public KickCommand PreviewFromDrag(
+            float dragX,
+            float dragY,
+            float lateralSpin,
+            bool explicitCancel,
+            long timestampMs,
+            long kickId = 0)
+        {
+            float rawLen = (float)System.Math.Sqrt((dragX * dragX) + (dragY * dragY));
+            float charge01 = SimVec3.Clamp01(rawLen / MaxDragUnits);
+
+            if (explicitCancel || charge01 < CancelThreshold)
+            {
+                return KickCommand.Cancelled(kickId, timestampMs);
+            }
+
+            // Convert screen pull-back vector into forward 3D kick direction with mild loft scaled by charge.
+            float nx = SimVec3.ClampFloat(dragX / System.Math.Max(rawLen, 1f), -0.85f, 0.85f);
+            float nz = 1f;
+            float ny = 0.14f + (0.24f * charge01);
+            SimVec3 dir = new SimVec3(nx, ny, nz).Normalized;
+            SimVec3 spin = ComputeDefaultSpin(dir, lateralSpin, charge01);
+
+            return new KickCommand(dir, charge01, spin, timestampMs, kickId, false);
+        }
+
         public KickCommand BuildFromDrag(
             float dragX,
             float dragY,
@@ -97,22 +155,7 @@ namespace BallKick.SimCore.Commands
             long timestampMs)
         {
             long id = _nextKickId++;
-            float rawLen = (float)System.Math.Sqrt((dragX * dragX) + (dragY * dragY));
-            float charge01 = SimVec3.Clamp01(rawLen / MaxDragUnits);
-
-            if (explicitCancel || charge01 < CancelThreshold)
-            {
-                return KickCommand.Cancelled(id, timestampMs);
-            }
-
-            // Convert screen pull-back vector into forward 3D kick direction with mild loft scaled by charge.
-            float nx = SimVec3.ClampFloat(dragX / System.Math.Max(rawLen, 1f), -0.85f, 0.85f);
-            float nz = 1f;
-            float ny = 0.14f + (0.24f * charge01);
-            SimVec3 dir = new SimVec3(nx, ny, nz).Normalized;
-            SimVec3 spin = new SimVec3(0f, SimVec3.ClampFloat(lateralSpin, -1f, 1f), -0.15f * charge01);
-
-            return new KickCommand(dir, charge01, spin, timestampMs, id, false);
+            return PreviewFromDrag(dragX, dragY, lateralSpin, explicitCancel, timestampMs, id);
         }
     }
 }
