@@ -1,0 +1,91 @@
+name: DCO & Tracker Ref Check
+
+on:
+  pull_request:
+    branches: [staging, main]
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  dco-signoff:
+    name: Validate DCO Signed-off-by
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository with PR commit range
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify Signed-off-by trailer on every PR commit
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          if [ "$PR_AUTHOR" = "dependabot[bot]" ]; then
+            echo "Skipping DCO check for dependabot[bot]."
+            exit 0
+          fi
+
+          MISSING=0
+          COMMITS=$(git rev-list "${BASE_SHA}..${HEAD_SHA}")
+          if [ -z "$COMMITS" ]; then
+            echo "No PR commits in range."
+            exit 0
+          fi
+
+          for SHA in $COMMITS; do
+            TRAILERS=$(git log -1 --format=%B "$SHA" | git interpret-trailers --parse)
+            if ! printf '%s\n' "$TRAILERS" | grep -Eqi '^Signed-off-by: .+ <.+@.+>$'; then
+              SUBJECT=$(git log -1 --format=%s "$SHA")
+              echo "::error::Commit ${SHA:0:7} is missing a DCO Signed-off-by trailer: ${SUBJECT}"
+              MISSING=1
+            fi
+          done
+
+          if [ "$MISSING" -ne 0 ]; then
+            echo ""
+            echo "How to fix unsigned commits:"
+            echo "  1. Rebase and sign off every commit on this branch:"
+            echo "       git rebase --signoff origin/${{ github.event.pull_request.base.ref }}"
+            echo "  2. Force-push your updated feature branch:"
+            echo "       git push --force-with-lease"
+            echo "  For future commits, always pass -s:"
+            echo "       git commit -s -m \"feat(ball-kick): [TASK-BK-EXAMPLE] summary\""
+            exit 1
+          fi
+
+          echo "All PR commits include a valid DCO Signed-off-by trailer."
+
+  external-ref-id:
+    name: Validate Tracker external_ref_id
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require external_ref_id in PR title or body
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          if [ "$PR_AUTHOR" = "dependabot[bot]" ]; then
+            echo "Skipping external_ref_id check for dependabot[bot]."
+            exit 0
+          fi
+
+          COMBINED="${PR_TITLE}
+          ${PR_BODY}"
+          if echo "$COMBINED" | grep -Eq '\b(EPIC|STORY|TASK|SUBTASK|BUG)-BK-[A-Z0-9-]+\b'; then
+            echo "Found valid Ball-Kick external_ref_id in PR metadata."
+            exit 0
+          fi
+
+          echo "::error::PR title or description must reference a valid Tracker external_ref_id (e.g., TASK-BK-MOCK-SANDBOX or STORY-BK-ENGINE-REPO)."
+          echo ""
+          echo "How to fix:"
+          echo "  Update your PR title or description to include the exact external_ref_id from track.sunshade.icu (project: ball-kick)."
+          exit 1

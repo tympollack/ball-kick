@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0.0",
+  "fixture_id": "kick_chain_15s_explosive_ricochet",
+  "mock_only": true,
+  "tick_rate_hz": 60,
+  "duration_ticks": 900,
+  "duration_seconds": 15,
+  "seed": 104729,
+  "room_id": "living_room_01",
+  "kick_command": {
+    "tick": 0,
+    "charge_pct": 94,
+    "aim_yaw_deg": -8,
+    "aim_pitch_deg": 24,
+    "spin_rpm": 420,
+    "ball_skin_id": "classic_rubber_red"
+  },
+  "events": [
+    { "tick": 0, "type": "KICK_RELEASED", "prop_id": null, "impulse_ns": 42, "combo_multiplier": 1, "cost_delta_cents": 0 },
+    { "tick": 48, "type": "PROP_BOUNCE", "prop_id": "lr_sofa_cushion_wall", "impulse_ns": 36, "combo_multiplier": 1, "cost_delta_cents": 0 },
+    { "tick": 112, "type": "PROP_SHATTER", "prop_id": "lr_coffee_table_glass", "impulse_ns": 34, "combo_multiplier": 2, "cost_delta_cents": 24000 },
+    { "tick": 196, "type": "PROP_SHATTER", "prop_id": "lr_lamp_ceramic", "impulse_ns": 27, "combo_multiplier": 3, "cost_delta_cents": 8500 },
+    { "tick": 284, "type": "EXPLOSIVE_RICOCHET", "prop_id": "by_patio_grill", "impulse_ns": 51, "combo_multiplier": 4, "cost_delta_cents": 29900 },
+    { "tick": 410, "type": "PROP_SHATTER", "prop_id": "lr_vase_heirloom", "impulse_ns": 19, "combo_multiplier": 5, "cost_delta_cents": 42000 },
+    { "tick": 560, "type": "PROP_SHATTER", "prop_id": "by_greenhouse_pane", "impulse_ns": 23, "combo_multiplier": 6, "cost_delta_cents": 13500 },
+    { "tick": 715, "type": "PROP_SHATTER", "prop_id": "lr_tv_flatscreen", "impulse_ns": 29, "combo_multiplier": 7, "cost_delta_cents": 69900 },
+    { "tick": 824, "type": "PROP_SHATTER", "prop_id": "by_flamingo_plastic", "impulse_ns": 12, "combo_multiplier": 8, "cost_delta_cents": 1800 },
+    { "tick": 900, "type": "CHAIN_SETTLED", "prop_id": null, "impulse_ns": 0, "combo_multiplier": 8, "cost_delta_cents": 0 }
+  ],
+  "totals": {
+    "shattered_prop_count": 7,
+    "peak_combo_multiplier": 8,
+    "total_cost_cents": 189600
+  }
+}

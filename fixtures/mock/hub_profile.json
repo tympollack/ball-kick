@@ -1,0 +1,40 @@
+{
+  "schema_version": "1.0.0",
+  "fixture_id": "hub_mock_profile",
+  "mock_only": true,
+  "player": {
+    "user_id": "00000000-0000-4000-8000-000000000001",
+    "handle": "offline_kicker_mock",
+    "display_name": "Offline Sandbox Player",
+    "environment": "mock",
+    "hub_origin": "https://hub-stag.sunshade.icu",
+    "daily_step_feed_id": "steps_mid",
+    "active_avatar_id": "avatar_starter_01",
+    "avatars": [
+      {
+        "avatar_id": "avatar_starter_01",
+        "name": "Rooftop Rookie",
+        "level": 3,
+        "equipped_ball_skin": "classic_rubber_red"
+      },
+      {
+        "avatar_id": "avatar_alt_02",
+        "name": "Patio Striker",
+        "level": 1,
+        "equipped_ball_skin": "magic_8_ball_prototype"
+      }
+    ],
+    "closet_cosmetics": [
+      {
+        "cosmetic_id": "shoe_wheelie_spark_01",
+        "slot": "footwear",
+        "binding_tier": "soulbound"
+      },
+      {
+        "cosmetic_id": "mount_purple_dragon_01",
+        "slot": "mount",
+        "binding_tier": "account_shared"
+      }
+    ]
+  }
+}

@@ -1,0 +1,32 @@
+name: Notify Central Docs Portal
+
+on:
+  push:
+    branches: [main, staging]
+    paths:
+      - 'docs/**'
+      - 'README.md'
+      - 'ARCHITECTURE.md'
+      - 'CONTRIBUTING.md'
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch-docs-rebuild:
+    name: Dispatch sunshade-docs refresh
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger sunshade-docs rebuild
+        env:
+          DOCS_DISPATCH_TOKEN: ${{ secrets.DOCS_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$DOCS_DISPATCH_TOKEN" ]; then
+            echo "::warning::DOCS_DISPATCH_TOKEN secret is not configured yet. Skipping docs dispatch."
+            exit 0
+          fi
+          curl -f -s -S -X POST "https://api.github.com/repos/tympollack/sunshade-docs/dispatches" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${DOCS_DISPATCH_TOKEN}" \
+            -d '{"event_type":"docs-updated","client_payload":{"repo":"${{ github.event.repository.name }}","ref":"${{ github.ref_name }}"}}'
