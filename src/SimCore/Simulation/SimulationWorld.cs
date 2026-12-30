@@ -1,0 +1,537 @@
+using System;
+using System.Collections.Generic;
+using BallKick.SimCore.Ball;
+using BallKick.SimCore.Clock;
+using BallKick.SimCore.Commands;
+using BallKick.SimCore.Materials;
+using BallKick.SimCore.Math;
+using BallKick.SimCore.Random;
+
+namespace BallKick.SimCore.Simulation
+{
+    public sealed class RoomBounds
+    {
+        public SimVec3 Min { get; }
+        public SimVec3 Max { get; }
+        public string FloorMaterialId { get; }
+        public string WallMaterialId { get; }
+
+        public RoomBounds(SimVec3 min, SimVec3 max, string floorMaterialId = "wood", string wallMaterialId = "drywall")
+        {
+            Min = min;
+            Max = max;
+            FloorMaterialId = floorMaterialId;
+            WallMaterialId = wallMaterialId;
+        }
+    }
+
+    /// <summary>
+    /// Pure-C# fixed-timestep simulation world driving Ball-Kick rooms.
+    /// Zero UnityEngine or platform UI dependencies.
+    /// </summary>
+    public sealed class SimulationWorld
+    {
+        public FixedTimestepClock Clock { get; }
+        public IDeterministicRng Rng { get; }
+        public SurfaceMaterialMatrix Materials { get; }
+        public BallPhysicsConfig BallConfig { get; }
+        public RoomBounds Bounds { get; }
+        public SimVec3 TeePosition { get; }
+        public float RoundDurationSeconds { get; }
+
+        public RunState RunState { get; private set; } = RunState.Ready;
+        public int TotalCostCents { get; private set; }
+        public int ComboMultiplier { get; private set; }
+        public int PeakComboMultiplier { get; private set; }
+        public int KicksTaken { get; private set; }
+        public float TimeRemainingSeconds { get; private set; }
+        public BallState Ball => _ball;
+
+        private readonly List<PropDefinition> _definitions;
+        private readonly bool[] _shattered;
+        private readonly List<SimEvent> _pendingEvents = new List<SimEvent>();
+        private BallState _ball;
+        private readonly int _initialSeed;
+        private readonly int _breakableTotal;
+
+        public SimulationWorld(
+            int seed,
+            RoomBounds bounds,
+            SimVec3 teePosition,
+            IEnumerable<PropDefinition> props,
+            float roundDurationSeconds = 45f,
+            SurfaceMaterialMatrix? materials = null,
+            BallPhysicsConfig? ballConfig = null)
+        {
+            _initialSeed = seed;
+            Bounds = bounds;
+            TeePosition = teePosition;
+            RoundDurationSeconds = roundDurationSeconds > 5f ? roundDurationSeconds : 45f;
+            Materials = materials ?? SurfaceMaterialMatrix.CreateDefault();
+            BallConfig = ballConfig ?? new BallPhysicsConfig();
+            Clock = new FixedTimestepClock();
+            Rng = new DeterministicRng(seed);
+
+            _definitions = new List<PropDefinition>(props);
+            _shattered = new bool[_definitions.Count];
+
+            int breakable = 0;
+            for (int i = 0; i < _definitions.Count; i++)
+            {
+                if (_definitions[i].IsBreakable) breakable += 1;
+            }
+            _breakableTotal = breakable;
+
+            Reset();
+        }
+
+        public static SimulationWorld CreateLivingRoomDemo(int seed = 104729)
+        {
+            // Mirrors prop_ids from fixtures/mock/living_room_props.json.
+            var bounds = new RoomBounds(
+                min: new SimVec3(-3.8f, 0f, -1.2f),
+                max: new SimVec3(3.8f, 3.6f, 7.2f),
+                floorMaterialId: "wood",
+                wallMaterialId: "drywall");
+
+            var tee = new SimVec3(0f, 0.18f, 0.2f);
+
+            var props = new[]
+            {
+                new PropDefinition(
+                    "lr_sofa_cushion_wall",
+                    "Sectional Sofa Bounce Back",
+                    "fabric",
+                    new SimVec3(-2.65f, 0.55f, 2.75f),
+                    new SimVec3(0.45f, 0.55f, 1.35f),
+                    120000,
+                    isBreakable: false),
+                new PropDefinition(
+                    "lr_coffee_table_glass",
+                    "Tempered Glass Coffee Table",
+                    "glass",
+                    new SimVec3(0.0f, 0.42f, 3.1f),
+                    new SimVec3(0.85f, 0.36f, 0.52f),
+                    24000,
+                    isBreakable: true),
+                new PropDefinition(
+                    "lr_lamp_ceramic",
+                    "Ceramic Floor Lamp",
+                    "ceramic",
+                    new SimVec3(1.85f, 0.85f, 3.65f),
+                    new SimVec3(0.32f, 0.85f, 0.32f),
+                    8500,
+                    isBreakable: true),
+                new PropDefinition(
+                    "lr_vase_heirloom",
+                    "Mantelpiece Heirloom Vase",
+                    "porcelain",
+                    new SimVec3(-1.35f, 1.05f, 5.45f),
+                    new SimVec3(0.28f, 0.45f, 0.28f),
+                    42000,
+                    isBreakable: true),
+                new PropDefinition(
+                    "lr_tv_flatscreen",
+                    "Living Room Flat-Screen TV",
+                    "electronics",
+                    new SimVec3(0.1f, 1.2f, 6.2f),
+                    new SimVec3(1.05f, 0.58f, 0.18f),
+                    69900,
+                    isBreakable: true),
+            };
+
+            return new SimulationWorld(seed, bounds, tee, props, roundDurationSeconds: 45f);
+        }
+
+        public void Reset()
+        {
+            Clock.Reset();
+            Rng.Reset(unchecked((uint)_initialSeed));
+            Array.Clear(_shattered, 0, _shattered.Length);
+            _pendingEvents.Clear();
+
+            RunState = RunState.Ready;
+            TotalCostCents = 0;
+            ComboMultiplier = 0;
+            PeakComboMultiplier = 0;
+            KicksTaken = 0;
+            TimeRemainingSeconds = RoundDurationSeconds;
+            _ball = new BallState(TeePosition, SimVec3.Zero, SimVec3.Zero, false, 0f, 0f);
+        }
+
+        public void StartRun()
+        {
+            if (RunState == RunState.Ready)
+            {
+                RunState = RunState.Running;
+                Emit(SimEventType.RunStarted, null, TeePosition, 0f, 0, 0);
+            }
+        }
+
+        public bool ApplyKick(KickCommand command)
+        {
+            if (RunState == RunState.Won || RunState == RunState.Lost)
+            {
+                return false;
+            }
+
+            if (command.IsCancelled)
+            {
+                Emit(SimEventType.KickCancelled, null, _ball.Position, 0f, ComboMultiplier, 0);
+                return false;
+            }
+
+            if (RunState == RunState.Ready)
+            {
+                StartRun();
+            }
+
+            if (_ball.IsInFlight)
+            {
+                RecallBall();
+            }
+
+            SimVec3 launchVel = BallPhysicsModel.ComputeLaunchVelocity(command, BallConfig);
+            SimVec3 spin = command.SpinVec * 8.0f;
+            _ball = new BallState(TeePosition, launchVel, spin, true, 0f, 0f);
+            KicksTaken += 1;
+            ComboMultiplier = 0;
+
+            Emit(SimEventType.KickLaunched, null, TeePosition, launchVel.Magnitude, 0, 0);
+            return true;
+        }
+
+        public void RecallBall()
+        {
+            _ball = new BallState(TeePosition, SimVec3.Zero, SimVec3.Zero, false, 0f, 0f);
+            ComboMultiplier = 0;
+            Emit(SimEventType.BallRecalled, null, TeePosition, 0f, 0, 0);
+        }
+
+        public int AdvanceFrame(float frameDeltaSeconds)
+        {
+            int steps = Clock.Advance(frameDeltaSeconds);
+            for (int i = 0; i < steps; i++)
+            {
+                StepInternal(Clock.FixedDeltaSeconds);
+            }
+            return steps;
+        }
+
+        public void StepTicks(int tickCount)
+        {
+            for (int i = 0; i < tickCount; i++)
+            {
+                Clock.RecordManualTick();
+                StepInternal(Clock.FixedDeltaSeconds);
+            }
+        }
+
+        public List<SimEvent> DrainEvents()
+        {
+            var copy = new List<SimEvent>(_pendingEvents);
+            _pendingEvents.Clear();
+            return copy;
+        }
+
+        public int GetShatteredCount()
+        {
+            int count = 0;
+            for (int i = 0; i < _shattered.Length; i++)
+            {
+                if (_shattered[i]) count += 1;
+            }
+            return count;
+        }
+
+        public WorldSnapshot CaptureSnapshot()
+        {
+            var props = new PropSnapshot[_definitions.Count];
+            for (int i = 0; i < _definitions.Count; i++)
+            {
+                var def = _definitions[i];
+                props[i] = new PropSnapshot(
+                    def.PropId,
+                    def.MaterialId,
+                    def.Center,
+                    def.HalfExtents,
+                    _shattered[i],
+                    def.IsBreakable,
+                    def.ReplacementCostCents);
+            }
+
+            return new WorldSnapshot(
+                Clock.TickCount,
+                RunState,
+                _ball,
+                TotalCostCents,
+                ComboMultiplier,
+                PeakComboMultiplier,
+                KicksTaken,
+                GetShatteredCount(),
+                _breakableTotal,
+                TimeRemainingSeconds,
+                props);
+        }
+
+        /// <summary>
+        /// Predicts initial flight plus up to maxBounces wall/floor reflections
+        /// for the charge aim arc preview.
+        /// </summary>
+        public SimVec3[] PredictAimArc(KickCommand command, int maxPoints = 32, int maxBounces = 2)
+        {
+            if (command.IsCancelled || maxPoints <= 0)
+            {
+                return Array.Empty<SimVec3>();
+            }
+
+            var points = new List<SimVec3>(maxPoints);
+            SimVec3 pos = TeePosition;
+            SimVec3 vel = BallPhysicsModel.ComputeLaunchVelocity(command, BallConfig);
+            SimVec3 spin = command.SpinVec * 8.0f;
+            float dt = Clock.FixedDeltaSeconds;
+            int bounces = 0;
+            var floorMat = Materials.Get(Bounds.FloorMaterialId);
+            var wallMat = Materials.Get(Bounds.WallMaterialId);
+            float r = BallConfig.RadiusMeters;
+
+            for (int step = 0; step < 240 && points.Count < maxPoints && bounces <= maxBounces; step++)
+            {
+                if (step % 2 == 0)
+                {
+                    points.Add(pos);
+                }
+
+                SimVec3 accel = BallPhysicsModel.ComputeMagnusAcceleration(vel, spin, BallConfig);
+                accel = new SimVec3(accel.X, accel.Y - BallConfig.GravityMps2, accel.Z);
+                vel = (vel + (accel * dt)) * System.Math.Max(0f, 1f - (BallConfig.AirDrag * dt));
+                spin *= System.Math.Max(0f, 1f - (BallConfig.SpinDecay * dt));
+                pos += vel * dt;
+
+                bool bounced = false;
+                if (pos.Y < Bounds.Min.Y + r)
+                {
+                    pos = new SimVec3(pos.X, Bounds.Min.Y + r, pos.Z);
+                    vel = new SimVec3(vel.X * (1f - floorMat.RollingFriction * 0.25f), -vel.Y * floorMat.Restitution, vel.Z * (1f - floorMat.RollingFriction * 0.25f));
+                    bounced = true;
+                }
+                if (pos.X < Bounds.Min.X + r)
+                {
+                    pos = new SimVec3(Bounds.Min.X + r, pos.Y, pos.Z);
+                    vel = new SimVec3(-vel.X * wallMat.Restitution, vel.Y, vel.Z);
+                    bounced = true;
+                }
+                else if (pos.X > Bounds.Max.X - r)
+                {
+                    pos = new SimVec3(Bounds.Max.X - r, pos.Y, pos.Z);
+                    vel = new SimVec3(-vel.X * wallMat.Restitution, vel.Y, vel.Z);
+                    bounced = true;
+                }
+                if (pos.Z > Bounds.Max.Z - r)
+                {
+                    pos = new SimVec3(pos.X, pos.Y, Bounds.Max.Z - r);
+                    vel = new SimVec3(vel.X, vel.Y, -vel.Z * wallMat.Restitution);
+                    bounced = true;
+                }
+
+                if (bounced)
+                {
+                    bounces += 1;
+                }
+            }
+
+            return points.ToArray();
+        }
+
+        private void StepInternal(float dt)
+        {
+            if (RunState == RunState.Running)
+            {
+                TimeRemainingSeconds = System.Math.Max(0f, TimeRemainingSeconds - dt);
+                if (TimeRemainingSeconds <= 0f && GetShatteredCount() < _breakableTotal)
+                {
+                    RunState = RunState.Lost;
+                    Emit(SimEventType.RunLost, null, _ball.Position, 0f, ComboMultiplier, 0);
+                }
+            }
+
+            if (!_ball.IsInFlight)
+            {
+                return;
+            }
+
+            SimVec3 pos = _ball.Position;
+            SimVec3 vel = _ball.Velocity;
+            SimVec3 spin = _ball.Spin;
+            float flightSec = _ball.FlightSeconds + dt;
+            float restSec = _ball.RestSeconds;
+
+            SimVec3 accel = BallPhysicsModel.ComputeMagnusAcceleration(vel, spin, BallConfig);
+            accel = new SimVec3(accel.X, accel.Y - BallConfig.GravityMps2, accel.Z);
+            vel = (vel + (accel * dt)) * System.Math.Max(0f, 1f - (BallConfig.AirDrag * dt));
+            spin *= System.Math.Max(0f, 1f - (BallConfig.SpinDecay * dt));
+            pos += vel * dt;
+
+            // Room bounds collisions.
+            float r = BallConfig.RadiusMeters;
+            var floorMat = Materials.Get(Bounds.FloorMaterialId);
+            var wallMat = Materials.Get(Bounds.WallMaterialId);
+
+            if (pos.Y < Bounds.Min.Y + r)
+            {
+                float impact = System.Math.Abs(vel.Y);
+                pos = new SimVec3(pos.X, Bounds.Min.Y + r, pos.Z);
+                float nextVy = impact > 1.0f ? impact * floorMat.Restitution : 0f;
+                float damp = System.Math.Max(0f, 1f - (floorMat.RollingFriction * dt * 2.4f));
+                vel = new SimVec3(vel.X * damp, nextVy, vel.Z * damp);
+                if (impact > 2.0f)
+                {
+                    Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+                }
+            }
+            else if (pos.Y > Bounds.Max.Y - r)
+            {
+                float impact = System.Math.Abs(vel.Y);
+                pos = new SimVec3(pos.X, Bounds.Max.Y - r, pos.Z);
+                vel = new SimVec3(vel.X, -impact * wallMat.Restitution, vel.Z);
+                Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+            }
+
+            if (pos.X < Bounds.Min.X + r)
+            {
+                float impact = System.Math.Abs(vel.X);
+                pos = new SimVec3(Bounds.Min.X + r, pos.Y, pos.Z);
+                vel = new SimVec3(impact * wallMat.Restitution, vel.Y, vel.Z);
+                Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+            }
+            else if (pos.X > Bounds.Max.X - r)
+            {
+                float impact = System.Math.Abs(vel.X);
+                pos = new SimVec3(Bounds.Max.X - r, pos.Y, pos.Z);
+                vel = new SimVec3(-impact * wallMat.Restitution, vel.Y, vel.Z);
+                Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+            }
+
+            if (pos.Z < Bounds.Min.Z + r)
+            {
+                float impact = System.Math.Abs(vel.Z);
+                pos = new SimVec3(pos.X, pos.Y, Bounds.Min.Z + r);
+                vel = new SimVec3(vel.X, vel.Y, impact * wallMat.Restitution);
+                Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+            }
+            else if (pos.Z > Bounds.Max.Z - r)
+            {
+                float impact = System.Math.Abs(vel.Z);
+                pos = new SimVec3(pos.X, pos.Y, Bounds.Max.Z - r);
+                vel = new SimVec3(vel.X, vel.Y, -impact * wallMat.Restitution);
+                Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+            }
+
+            // Prop AABB vs sphere collisions.
+            for (int i = 0; i < _definitions.Count; i++)
+            {
+                if (_shattered[i]) continue;
+                var prop = _definitions[i];
+
+                SimVec3 min = prop.Center - prop.HalfExtents;
+                SimVec3 max = prop.Center + prop.HalfExtents;
+                SimVec3 closest = SimVec3.Clamp(pos, min, max);
+                SimVec3 delta = pos - closest;
+                float sqrDist = delta.SqrMagnitude;
+
+                if (sqrDist > r * r) continue;
+
+                SimVec3 normal = sqrDist > 1e-6f ? delta / (float)System.Math.Sqrt(sqrDist) : ComputeFallbackNormal(pos, prop.Center);
+                float impactSpeed = System.Math.Max(0f, -SimVec3.Dot(vel, normal));
+                float totalSpeed = vel.Magnitude;
+                var mat = Materials.Get(prop.MaterialId);
+
+                if (prop.IsBreakable && totalSpeed >= mat.ShatterSpeedMps)
+                {
+                    _shattered[i] = true;
+                    ComboMultiplier += 1;
+                    if (ComboMultiplier > PeakComboMultiplier) PeakComboMultiplier = ComboMultiplier;
+
+                    int costDelta = prop.ReplacementCostCents * ComboMultiplier;
+                    TotalCostCents += costDelta;
+
+                    if (mat.PassThroughOnShatter)
+                    {
+                        vel *= mat.ShatterSpeedRetention;
+                    }
+                    else
+                    {
+                        vel = Reflect(vel, normal, mat.Restitution) * mat.ShatterSpeedRetention;
+                        pos = closest + (normal * (r + 0.01f));
+                    }
+
+                    Emit(SimEventType.PropShattered, prop.PropId, prop.Center, totalSpeed, ComboMultiplier, costDelta);
+
+                    if (RunState == RunState.Running && GetShatteredCount() >= _breakableTotal)
+                    {
+                        RunState = RunState.Won;
+                        Emit(SimEventType.RunWon, null, pos, totalSpeed, ComboMultiplier, 0);
+                    }
+                }
+                else
+                {
+                    pos = closest + (normal * (r + 0.005f));
+                    vel = Reflect(vel, normal, mat.Restitution);
+                    // Non-breakable sofa/walls add a satisfying spin kick.
+                    if (mat.Id == "fabric")
+                    {
+                        spin = new SimVec3(spin.X, spin.Y + (0.6f * mat.SpinGrip), spin.Z);
+                    }
+                    Emit(SimEventType.PropBounced, prop.PropId, closest, impactSpeed, ComboMultiplier, 0);
+                }
+            }
+
+            // Out-of-bounds or rest-timeout safeguard prevents deadlocks.
+            bool outOfBounds =
+                pos.Y < Bounds.Min.Y - 2f || pos.Y > Bounds.Max.Y + 4f ||
+                pos.X < Bounds.Min.X - 2f || pos.X > Bounds.Max.X + 2f ||
+                pos.Z < Bounds.Min.Z - 2f || pos.Z > Bounds.Max.Z + 2f;
+
+            if (vel.Magnitude < BallConfig.RestSpeedThresholdMps && pos.Y <= Bounds.Min.Y + r + 0.06f)
+            {
+                restSec += dt;
+            }
+            else
+            {
+                restSec = 0f;
+            }
+
+            _ball = new BallState(pos, vel, spin, true, flightSec, restSec);
+
+            if (outOfBounds || restSec >= BallConfig.RestRecallSeconds || flightSec >= BallConfig.MaxFlightRecallSeconds)
+            {
+                RecallBall();
+            }
+        }
+
+        private static SimVec3 Reflect(SimVec3 v, SimVec3 normal, float restitution)
+        {
+            float vn = SimVec3.Dot(v, normal);
+            if (vn >= 0f) return v;
+            SimVec3 tangent = v - (normal * vn);
+            return tangent - (normal * (vn * restitution));
+        }
+
+        private static SimVec3 ComputeFallbackNormal(SimVec3 pos, SimVec3 center)
+        {
+            SimVec3 diff = pos - center;
+            return diff.SqrMagnitude > 1e-6f ? diff.Normalized : SimVec3.Up;
+        }
+
+        private void Emit(
+            SimEventType type,
+            string? propId,
+            SimVec3 pos,
+            float impactSpeed,
+            int combo,
+            int costDelta)
+        {
+            _pendingEvents.Add(new SimEvent(Clock.TickCount, type, propId, pos, impactSpeed, combo, costDelta));
+        }
+    }
+}

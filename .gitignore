@@ -51,6 +51,7 @@ crashlytics-build.properties
 # .NET / C# build outputs
 bin/
 obj/
+.dotnet-out/
 TestResults/
 *.nupkg
 *.snupkg
