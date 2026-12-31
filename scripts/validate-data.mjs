@@ -7,6 +7,7 @@ const INTEGER_CONFIG_FILES = [
   'kick_charge_and_skill_check.json',
   'dev_overlay_config.json',
   'leaderboard_config.json',
+  'environment_damage.json',
 ];
 
 function collectFloatViolations(value, path, violations) {
@@ -40,6 +41,7 @@ export function validateDataDirectory(dataDir) {
     'kick_charge_and_skill_check.json': ['fullPowerDragViewportHeightPct', 'dragDeadzoneViewportHeightPct', 'dragPolarityInverted'],
     'dev_overlay_config.json': ['camera', 'tabs'],
     'leaderboard_config.json': ['resetUtcHour', 'allowUnlimitedDropIns', 'antiSpikeMaxDamagePerRun', 'emptyBoardParScoreInt', 'maxVisibleBalls', 'sceneHpScalePct'],
+    'environment_damage.json': ['clusterRadiusCm', 'maxMarksPerRoom', 'minImpactSpeedCmPerSec', 'modifierDamagePct', 'surfaces'],
   };
 
   for (const fileName of INTEGER_CONFIG_FILES) {

@@ -69,6 +69,12 @@ namespace BallKick.Game
         private Material _ballRimMat;
         private GameObject _shockwaveRing;
         private Material _shockwaveMat;
+        private readonly Dictionary<int, GameObject> _envDecals = new Dictionary<int, GameObject>();
+        private Transform _envDecalRoot;
+        private Material _envHoleCoreMat;
+        private Material _envRimLightMat;
+        private Material _envDentMat;
+        private Material _envScorchMat;
         private float _shockwaveTimer;
         private float _shockwaveDuration = 0.42f;
         private float _shockwaveMaxDiameter = 5.6f;
@@ -218,6 +224,7 @@ namespace BallKick.Game
             BuildAimArcDots();
             BuildShardPool();
             BuildShockwaveRing();
+            BuildEnvDecalSystem();
             LoadRoom(0, _selectedMode);
         }
 
@@ -308,6 +315,115 @@ namespace BallKick.Game
             }
             ApplyModifierToWorldConfig();
             ShowToast($"Ball Mod: {ActiveModifierPreset.ToUpperInvariant()}");
+        }
+
+        private void BuildEnvDecalSystem()
+        {
+            _envDecalRoot = new GameObject("EnvironmentDamageDecals").transform;
+            _envDecalRoot.SetParent(_worldRoot, false);
+            _envHoleCoreMat = MakeLitMat("EnvHoleCore", new Color(0.06f, 0.05f, 0.05f, 1f), smoothness: 0.05f);
+            _envRimLightMat = MakeLitMat("EnvRimLight", new Color(0.76f, 0.70f, 0.60f, 0.92f), smoothness: 0.1f, transparent: true);
+            _envDentMat = MakeLitMat("EnvDent", new Color(0.18f, 0.16f, 0.15f, 0.62f), smoothness: 0.12f, transparent: true);
+            _envScorchMat = MakeLitMat("EnvScorch", new Color(0.14f, 0.09f, 0.06f, 0.85f), smoothness: 0.08f, transparent: true, emission: Palette.ConeOrange * 0.25f);
+        }
+
+        private void ClearEnvDecals()
+        {
+            foreach (var kv in _envDecals)
+            {
+                if (kv.Value != null) Destroy(kv.Value);
+            }
+            _envDecals.Clear();
+        }
+
+        private void ProcessSurfaceHits(List<SurfaceHitOutcome> hits)
+        {
+            if (hits == null || hits.Count == 0) return;
+            for (int i = 0; i < hits.Count; i++)
+            {
+                var hit = hits[i];
+                UpsertEnvDecal(hit);
+
+                if (hit.DeltaCostUsd > 0)
+                {
+                    string label = hit.BuildLabel();
+                    string instanceId = $"env_{hit.MarkId}_s{(int)hit.NewStage}";
+                    var ev = new PropBreakEvent(
+                        _activeRunId,
+                        instanceId,
+                        $"env_{hit.MaterialId}",
+                        label,
+                        hit.MaterialId,
+                        hit.DeltaCostUsd * 100,
+                        _kickCounter - 1,
+                        chainDepth: 0,
+                        position: hit.Position,
+                        impactSpeedMps: 0f,
+                        shardsAllocated: 0,
+                        burstId: 0);
+                    Ledger.RecordBreak(ev);
+                    ShowToast($"{label} +{HudFormatter.FormatCurrencyUsd(hit.DeltaCostUsd)}");
+                }
+
+                if (hit.NewStage == SurfaceDamageStage.BreachHole)
+                {
+                    Color burstColor = hit.SourceTag == "explosive" ? Palette.ConeOrange : Palette.WallPlaster;
+                    SpawnShatterBurst(ToUnity(hit.Position) + ToUnity(hit.Normal) * 0.12f, burstColor, 0, 10);
+                    _shakeTrauma = ReduceMotion ? 0f : Mathf.Min(1f, _shakeTrauma + 0.45f);
+                    _hitstopRemaining = ReduceMotion ? 0f : Mathf.Max(_hitstopRemaining, 0.03f);
+                }
+            }
+        }
+
+        private void UpsertEnvDecal(SurfaceHitOutcome hit)
+        {
+            if (_envDecalRoot == null) return;
+            if (!_envDecals.TryGetValue(hit.MarkId, out var root) || root == null)
+            {
+                root = new GameObject($"EnvMark_{hit.MarkId}");
+                root.transform.SetParent(_envDecalRoot, false);
+                var rim = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                rim.name = "Rim";
+                rim.transform.SetParent(root.transform, false);
+                Destroy(rim.GetComponent<Collider>());
+                rim.GetComponent<Renderer>().shadowCastingMode = ShadowCastingMode.Off;
+
+                var core = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                core.name = "Core";
+                core.transform.SetParent(root.transform, false);
+                Destroy(core.GetComponent<Collider>());
+                core.GetComponent<Renderer>().shadowCastingMode = ShadowCastingMode.Off;
+
+                _envDecals[hit.MarkId] = root;
+            }
+
+            Vector3 n = ToUnity(hit.Normal).normalized;
+            root.transform.localPosition = ToUnity(hit.Position) + n * 0.016f;
+            root.transform.localRotation = Quaternion.FromToRotation(Vector3.up, n);
+
+            float diameter = Mathf.Max(0.32f, (hit.RadiusCm / 100f) * 2.0f);
+            var rimTr = root.transform.Find("Rim");
+            var coreTr = root.transform.Find("Core");
+
+            bool isHole = hit.NewStage == SurfaceDamageStage.BreachHole;
+            bool isScorch = hit.SourceTag == "explosive";
+
+            rimTr.localScale = new Vector3(diameter, 0.008f, diameter);
+            rimTr.localPosition = Vector3.zero;
+            rimTr.GetComponent<Renderer>().sharedMaterial = isScorch ? _envScorchMat : (isHole ? _envRimLightMat : _envDentMat);
+
+            if (isHole || hit.NewStage == SurfaceDamageStage.Crack)
+            {
+                coreTr.gameObject.SetActive(true);
+                float coreD = isHole ? diameter * 0.72f : diameter * 0.48f;
+                coreTr.localScale = new Vector3(coreD, 0.012f, coreD);
+                coreTr.localPosition = new Vector3(0f, 0.006f, 0f);
+                coreTr.GetComponent<Renderer>().sharedMaterial = isHole ? _envHoleCoreMat : _envScorchMat;
+            }
+            else
+            {
+                coreTr.gameObject.SetActive(false);
+            }
         }
 
         private void BuildShockwaveRing()
@@ -885,6 +1001,7 @@ namespace BallKick.Game
 
             World.AdvanceFrame(Time.fixedDeltaTime);
             ProcessSimEvents(World.DrainEvents());
+            ProcessSurfaceHits(World.DrainSurfaceHits());
             SyncVisualsFromWorld();
         }
 
@@ -1405,6 +1522,7 @@ namespace BallKick.Game
             _fovKick = 0f;
             _shockwaveTimer = 0f;
             if (_shockwaveRing != null) _shockwaveRing.SetActive(false);
+            ClearEnvDecals();
             CurrentCharge01 = 0f;
             CurrentAimX = 0f;
             CurrentSpin = 0f;

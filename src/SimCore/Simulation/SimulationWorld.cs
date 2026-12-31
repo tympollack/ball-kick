@@ -4,6 +4,7 @@ using BallKick.SimCore.Ball;
 using BallKick.SimCore.Clock;
 using BallKick.SimCore.Commands;
 using BallKick.SimCore.Config;
+using BallKick.SimCore.Destruction;
 using BallKick.SimCore.Materials;
 using BallKick.SimCore.Math;
 using BallKick.SimCore.Modifiers;
@@ -38,6 +39,7 @@ namespace BallKick.SimCore.Simulation
         public SurfaceMaterialMatrix Materials { get; }
         public BallPhysicsConfig BallConfig { get; }
         public BallModifierPipeline ActiveModifiers { get; } = new BallModifierPipeline();
+        public EnvironmentSurfaceDamageSystem EnvironmentDamage { get; } = new EnvironmentSurfaceDamageSystem();
         public BankPhysicsTuning? ActiveBankTuning { get; private set; }
         public float DamageScale { get; set; } = 1.0f;
         public RoomBounds Bounds { get; }
@@ -55,6 +57,7 @@ namespace BallKick.SimCore.Simulation
         private readonly List<PropDefinition> _definitions;
         private readonly bool[] _shattered;
         private readonly List<SimEvent> _pendingEvents = new List<SimEvent>();
+        private readonly List<SurfaceHitOutcome> _pendingSurfaceHits = new List<SurfaceHitOutcome>();
         private BallState _ball;
         private long _activeKickId;
         private readonly int _initialSeed;
@@ -155,6 +158,8 @@ namespace BallKick.SimCore.Simulation
             Rng.Reset(unchecked((uint)_initialSeed));
             Array.Clear(_shattered, 0, _shattered.Length);
             _pendingEvents.Clear();
+            _pendingSurfaceHits.Clear();
+            EnvironmentDamage.Reset();
 
             RunState = RunState.Ready;
             TotalCostCents = 0;
@@ -269,6 +274,13 @@ namespace BallKick.SimCore.Simulation
             return copy;
         }
 
+        public List<SurfaceHitOutcome> DrainSurfaceHits()
+        {
+            var copy = new List<SurfaceHitOutcome>(_pendingSurfaceHits);
+            _pendingSurfaceHits.Clear();
+            return copy;
+        }
+
         public int GetShatteredCount()
         {
             int count = 0;
@@ -374,6 +386,7 @@ namespace BallKick.SimCore.Simulation
                     if (emitEvents && impact > 2.0f)
                     {
                         Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+                        RecordSurfaceImpact(EnvironmentSurfaceKind.Floor, Bounds.FloorMaterialId, new SimVec3(pos.X, Bounds.Min.Y, pos.Z), new SimVec3(0f, 1f, 0f), impact);
                     }
                 }
             }
@@ -386,6 +399,7 @@ namespace BallKick.SimCore.Simulation
                 if (emitEvents)
                 {
                     Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+                    RecordSurfaceImpact(EnvironmentSurfaceKind.Ceiling, Bounds.WallMaterialId, new SimVec3(pos.X, Bounds.Max.Y, pos.Z), new SimVec3(0f, -1f, 0f), impact);
                 }
             }
 
@@ -398,6 +412,7 @@ namespace BallKick.SimCore.Simulation
                 if (emitEvents)
                 {
                     Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+                    RecordSurfaceImpact(EnvironmentSurfaceKind.WallLeft, Bounds.WallMaterialId, new SimVec3(Bounds.Min.X, pos.Y, pos.Z), new SimVec3(1f, 0f, 0f), impact);
                 }
             }
             else if (pos.X > Bounds.Max.X - r)
@@ -409,6 +424,7 @@ namespace BallKick.SimCore.Simulation
                 if (emitEvents)
                 {
                     Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+                    RecordSurfaceImpact(EnvironmentSurfaceKind.WallRight, Bounds.WallMaterialId, new SimVec3(Bounds.Max.X, pos.Y, pos.Z), new SimVec3(-1f, 0f, 0f), impact);
                 }
             }
 
@@ -421,6 +437,7 @@ namespace BallKick.SimCore.Simulation
                 if (emitEvents)
                 {
                     Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+                    RecordSurfaceImpact(EnvironmentSurfaceKind.WallFront, Bounds.WallMaterialId, new SimVec3(pos.X, pos.Y, Bounds.Min.Z), new SimVec3(0f, 0f, 1f), impact);
                 }
             }
             else if (pos.Z > Bounds.Max.Z - r)
@@ -432,6 +449,7 @@ namespace BallKick.SimCore.Simulation
                 if (emitEvents)
                 {
                     Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+                    RecordSurfaceImpact(EnvironmentSurfaceKind.WallBack, Bounds.WallMaterialId, new SimVec3(pos.X, pos.Y, Bounds.Max.Z), new SimVec3(0f, 0f, -1f), impact);
                 }
             }
 
@@ -626,6 +644,67 @@ namespace BallKick.SimCore.Simulation
                 if (indexById.TryGetValue(hits[i].HazardId, out int propIdx))
                 {
                     BreakPropAtIndex(propIdx, hits[i].ImpulseMagnitude);
+                }
+            }
+
+            // Blast nearby room floor and walls inside the shockwave radius.
+            float blastReach = radiusM * 1.15f;
+            if (origin.Y - Bounds.Min.Y <= blastReach)
+            {
+                RecordSurfaceImpact(EnvironmentSurfaceKind.Floor, Bounds.FloorMaterialId, new SimVec3(origin.X, Bounds.Min.Y, origin.Z), new SimVec3(0f, 1f, 0f), baseImpulse * 0.9f, forceTag: "explosive", forceModPct: 220);
+            }
+            if (origin.X - Bounds.Min.X <= blastReach)
+            {
+                RecordSurfaceImpact(EnvironmentSurfaceKind.WallLeft, Bounds.WallMaterialId, new SimVec3(Bounds.Min.X, origin.Y, origin.Z), new SimVec3(1f, 0f, 0f), baseImpulse * 0.85f, forceTag: "explosive", forceModPct: 220);
+            }
+            if (Bounds.Max.X - origin.X <= blastReach)
+            {
+                RecordSurfaceImpact(EnvironmentSurfaceKind.WallRight, Bounds.WallMaterialId, new SimVec3(Bounds.Max.X, origin.Y, origin.Z), new SimVec3(-1f, 0f, 0f), baseImpulse * 0.85f, forceTag: "explosive", forceModPct: 220);
+            }
+            if (Bounds.Max.Z - origin.Z <= blastReach)
+            {
+                RecordSurfaceImpact(EnvironmentSurfaceKind.WallBack, Bounds.WallMaterialId, new SimVec3(origin.X, origin.Y, Bounds.Max.Z), new SimVec3(0f, 0f, -1f), baseImpulse * 0.85f, forceTag: "explosive", forceModPct: 220);
+            }
+            if (origin.Z - Bounds.Min.Z <= blastReach)
+            {
+                RecordSurfaceImpact(EnvironmentSurfaceKind.WallFront, Bounds.WallMaterialId, new SimVec3(origin.X, origin.Y, Bounds.Min.Z), new SimVec3(0f, 0f, 1f), baseImpulse * 0.85f, forceTag: "explosive", forceModPct: 220);
+            }
+        }
+
+        private void RecordSurfaceImpact(
+            EnvironmentSurfaceKind surface,
+            string materialId,
+            SimVec3 position,
+            SimVec3 normal,
+            float impactSpeedMps,
+            string forceTag = null,
+            int forceModPct = 0)
+        {
+            string tag = forceTag;
+            int modPct = forceModPct;
+            if (string.IsNullOrEmpty(tag))
+            {
+                tag = "plain";
+                modPct = 100;
+                for (int i = 0; i < ActiveModifiers.ActiveModifiers.Count; i++)
+                {
+                    string id = ActiveModifiers.ActiveModifiers[i].ModifierId;
+                    if (id == "armored_heavy" && modPct < 260) { tag = "armored"; modPct = 260; }
+                    else if (id == "explosive_release" && modPct < 220) { tag = "explosive"; modPct = 220; }
+                    else if (id == "ballistic_drive" && modPct < 125) { tag = "ballistic"; modPct = 125; }
+                }
+            }
+
+            if (EnvironmentDamage.ApplyImpact(surface, materialId, position, normal, impactSpeedMps, modPct, DamageScale, tag, out var outcome))
+            {
+                if (outcome.DeltaCostUsd > 0)
+                {
+                    TotalCostCents += outcome.DeltaCostUsd * 100;
+                }
+                if (outcome.Escalated)
+                {
+                    _pendingSurfaceHits.Add(outcome);
+                    Emit(SimEventType.EnvironmentDamaged, $"env_{outcome.MarkId}", outcome.Position, impactSpeedMps, (int)outcome.NewStage, outcome.DeltaCostUsd * 100, _activeKickId);
                 }
             }
         }
