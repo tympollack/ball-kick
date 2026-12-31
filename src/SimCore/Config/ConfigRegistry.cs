@@ -181,19 +181,34 @@ namespace BallKick.SimCore.Config
         public int PlayerRadiusCm { get; }
         public int BallFollowOffsetCm { get; }
         public int WallMarginCm { get; }
+        public int JumpVelocityCmPerSec { get; }
+        public int GravityCmPerSec2 { get; }
+        public int ComboKickRadiusCm { get; }
+        public int AirHangGravityPct { get; }
+        public int AirComboBonusMultiplierInt { get; }
 
         public PlayerMoveConfig(
             int walkSpeedCmPerSec,
             int sprintSpeedCmPerSec,
             int playerRadiusCm,
             int ballFollowOffsetCm,
-            int wallMarginCm)
+            int wallMarginCm,
+            int jumpVelocityCmPerSec = 720,
+            int gravityCmPerSec2 = 1950,
+            int comboKickRadiusCm = 260,
+            int airHangGravityPct = 35,
+            int airComboBonusMultiplierInt = 1)
         {
             WalkSpeedCmPerSec = walkSpeedCmPerSec < 50 ? 50 : walkSpeedCmPerSec;
             SprintSpeedCmPerSec = sprintSpeedCmPerSec < WalkSpeedCmPerSec ? WalkSpeedCmPerSec : sprintSpeedCmPerSec;
             PlayerRadiusCm = playerRadiusCm < 15 ? 15 : playerRadiusCm;
             BallFollowOffsetCm = ballFollowOffsetCm < 25 ? 25 : ballFollowOffsetCm;
             WallMarginCm = wallMarginCm < 0 ? 0 : wallMarginCm;
+            JumpVelocityCmPerSec = jumpVelocityCmPerSec < 100 ? 100 : jumpVelocityCmPerSec;
+            GravityCmPerSec2 = gravityCmPerSec2 < 200 ? 200 : gravityCmPerSec2;
+            ComboKickRadiusCm = comboKickRadiusCm < 50 ? 50 : comboKickRadiusCm;
+            AirHangGravityPct = airHangGravityPct < 0 ? 0 : (airHangGravityPct > 100 ? 100 : airHangGravityPct);
+            AirComboBonusMultiplierInt = airComboBonusMultiplierInt < 0 ? 0 : airComboBonusMultiplierInt;
         }
 
         public float WalkSpeedMps => WalkSpeedCmPerSec / 100f;
@@ -201,13 +216,22 @@ namespace BallKick.SimCore.Config
         public float PlayerRadiusM => PlayerRadiusCm / 100f;
         public float BallFollowOffsetM => BallFollowOffsetCm / 100f;
         public float WallMarginM => WallMarginCm / 100f;
+        public float JumpVelocityMps => JumpVelocityCmPerSec / 100f;
+        public float GravityMps2 => GravityCmPerSec2 / 100f;
+        public float ComboKickRadiusM => ComboKickRadiusCm / 100f;
+        public float AirHangGravityScale => AirHangGravityPct / 100f;
 
         public static PlayerMoveConfig Default => new PlayerMoveConfig(
             walkSpeedCmPerSec: 420,
             sprintSpeedCmPerSec: 660,
             playerRadiusCm: 34,
             ballFollowOffsetCm: 58,
-            wallMarginCm: 12);
+            wallMarginCm: 12,
+            jumpVelocityCmPerSec: 720,
+            gravityCmPerSec2: 1950,
+            comboKickRadiusCm: 260,
+            airHangGravityPct: 35,
+            airComboBonusMultiplierInt: 1);
     }
 
     /// <summary>

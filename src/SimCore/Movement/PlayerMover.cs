@@ -17,6 +17,9 @@ namespace BallKick.SimCore.Movement
         public SimVec3 Position { get; private set; }
         public SimVec3 FacingDirXZ { get; private set; } = SimVec3.Forward;
         public float CurrentSpeedMps { get; private set; }
+        public float VerticalVelocityMps { get; private set; }
+        public bool IsGrounded { get; private set; } = true;
+        public bool IsAirborne => !IsGrounded;
         public bool IsMoving => CurrentSpeedMps > 0.05f;
         public bool IsSprinting { get; private set; }
 
@@ -40,7 +43,27 @@ namespace BallKick.SimCore.Movement
                 0f,
                 spawnTeePosition.Z - (FacingDirXZ.Z * Config.BallFollowOffsetM));
             CurrentSpeedMps = 0f;
+            VerticalVelocityMps = 0f;
+            IsGrounded = true;
             IsSprinting = false;
+        }
+
+        public bool TryJump()
+        {
+            if (!IsGrounded)
+            {
+                return false;
+            }
+            IsGrounded = false;
+            VerticalVelocityMps = Config.JumpVelocityMps;
+            return true;
+        }
+
+        public bool IsWithinComboKickRadius(SimVec3 ballPosition, bool ballInFlight)
+        {
+            if (!ballInFlight) return false;
+            SimVec3 chest = new SimVec3(Position.X, Position.Y + 0.9f, Position.Z);
+            return SimVec3.Distance(chest, ballPosition) <= Config.ComboKickRadiusM;
         }
 
         public void Step(
@@ -52,11 +75,36 @@ namespace BallKick.SimCore.Movement
             RoomBounds bounds,
             IReadOnlyList<PropDefinition> props,
             Func<int, bool> isShattered,
-            float dt)
+            float dt,
+            bool airHangActive = false)
         {
             if (dt <= 0f)
             {
                 return;
+            }
+
+            float nextY = Position.Y;
+            if (!IsGrounded)
+            {
+                float g = Config.GravityMps2 * (airHangActive ? Config.AirHangGravityScale : 1.0f);
+                VerticalVelocityMps -= g * dt;
+                if (airHangActive && VerticalVelocityMps < -1.2f)
+                {
+                    VerticalVelocityMps = -1.2f;
+                }
+                nextY += VerticalVelocityMps * dt;
+                float maxHeadY = System.Math.Max(0.2f, bounds.Max.Y - 1.75f);
+                if (nextY > maxHeadY)
+                {
+                    nextY = maxHeadY;
+                    if (VerticalVelocityMps > 0f) VerticalVelocityMps = 0f;
+                }
+                if (nextY <= 0f)
+                {
+                    nextY = 0f;
+                    VerticalVelocityMps = 0f;
+                    IsGrounded = true;
+                }
             }
 
             float inputLenSq = (moveRight * moveRight) + (moveForward * moveForward);
@@ -64,6 +112,7 @@ namespace BallKick.SimCore.Movement
             {
                 CurrentSpeedMps = 0f;
                 IsSprinting = false;
+                Position = new SimVec3(Position.X, nextY, Position.Z);
                 return;
             }
 
@@ -78,6 +127,7 @@ namespace BallKick.SimCore.Movement
             {
                 CurrentSpeedMps = 0f;
                 IsSprinting = false;
+                Position = new SimVec3(Position.X, nextY, Position.Z);
                 return;
             }
             moveDir = moveDir.Normalized;
@@ -151,7 +201,7 @@ namespace BallKick.SimCore.Movement
             // Final clamp to keep inside room walls after prop push-out.
             Position = new SimVec3(
                 SimVec3.ClampFloat(next.X, minX, maxX),
-                0f,
+                nextY,
                 SimVec3.ClampFloat(next.Z, minZ, maxZ));
         }
 

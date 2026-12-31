@@ -22,6 +22,7 @@ namespace BallKick.Game.Client.Avatar
         private readonly List<Material> _ownedMaterials = new List<Material>();
         private float _swingTimer;
         private float _swingDuration = 0.28f;
+        private bool _aerialSwing;
         private float _currentYawDeg;
         private float _currentLeanDeg;
         private float _walkPhase;
@@ -95,9 +96,10 @@ namespace BallKick.Game.Client.Avatar
             StripColliderAndColor(rightShoe, shoeMat);
         }
 
-        public void TriggerKickSwing()
+        public void TriggerKickSwing(bool aerial = false)
         {
-            _swingTimer = _swingDuration;
+            _swingTimer = aerial ? 0.34f : _swingDuration;
+            _aerialSwing = aerial;
         }
 
         /// <summary>
@@ -120,7 +122,7 @@ namespace BallKick.Game.Client.Avatar
             if (flatAim.sqrMagnitude < 1e-4f) flatAim = Vector3.forward;
             else flatAim.Normalize();
 
-            transform.localPosition = new Vector3(playerWorldPos.x, 0f, playerWorldPos.z);
+            transform.localPosition = new Vector3(playerWorldPos.x, playerWorldPos.y, playerWorldPos.z);
 
             float targetYaw = Mathf.Atan2(flatAim.x, flatAim.z) * Mathf.Rad2Deg;
             _currentYawDeg = Mathf.LerpAngle(_currentYawDeg, targetYaw, Mathf.Clamp01(dt * 12f));
@@ -132,13 +134,24 @@ namespace BallKick.Game.Client.Avatar
             float wobble = 0f;
             float bobY = 0f;
 
+            bool isAirborne = playerWorldPos.y > 0.05f;
             if (_swingTimer > 0f)
             {
                 _swingTimer -= dt;
-                float t = 1f - Mathf.Clamp01(_swingTimer / _swingDuration);
+                float t = 1f - Mathf.Clamp01(_swingTimer / (_aerialSwing ? 0.34f : _swingDuration));
                 float arc = Mathf.Sin(t * Mathf.PI);
-                rightLegPitch = Mathf.Lerp(32f, -68f, t < 0.45f ? t / 0.45f : 1f) * (1f - t * 0.35f);
-                targetLean = 10f * arc;
+                if (_aerialSwing)
+                {
+                    // Dynamic bicycle / flying volley kick pose.
+                    rightLegPitch = Mathf.Lerp(55f, -88f, t < 0.45f ? t / 0.45f : 1f);
+                    leftLegPitch = 38f * arc;
+                    targetLean = -34f * arc;
+                }
+                else
+                {
+                    rightLegPitch = Mathf.Lerp(32f, -68f, t < 0.45f ? t / 0.45f : 1f) * (1f - t * 0.35f);
+                    targetLean = 10f * arc;
+                }
             }
             else if (isCharging)
             {
@@ -150,6 +163,13 @@ namespace BallKick.Game.Client.Avatar
                 {
                     wobble = Mathf.Sin(Time.unscaledTime * 22f) * 3.5f;
                 }
+            }
+            else if (isAirborne)
+            {
+                // Mid-air tuck ready for combo kick!
+                leftLegPitch = 28f;
+                rightLegPitch = -22f;
+                targetLean = -10f;
             }
             else if (isMoving)
             {
