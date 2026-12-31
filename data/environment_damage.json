@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.0.0",
+  "clusterRadiusCm": 85,
+  "maxMarksPerRoom": 48,
+  "minImpactSpeedCmPerSec": 220,
+  "modifierDamagePct": {
+    "plain": 100,
+    "ballistic": 125,
+    "armored": 260,
+    "explosive": 220
+  },
+  "surfaces": {
+    "drywall": { "maxHp": 120, "dentThresholdPct": 35, "crackThresholdPct": 70, "dentCostUsd": 85, "repairCostUsd": 420 },
+    "wood": { "maxHp": 160, "dentThresholdPct": 40, "crackThresholdPct": 75, "dentCostUsd": 70, "repairCostUsd": 380 },
+    "brick": { "maxHp": 260, "dentThresholdPct": 45, "crackThresholdPct": 80, "dentCostUsd": 110, "repairCostUsd": 650 },
+    "turf": { "maxHp": 140, "dentThresholdPct": 35, "crackThresholdPct": 70, "dentCostUsd": 45, "repairCostUsd": 260 },
+    "asphalt": { "maxHp": 240, "dentThresholdPct": 45, "crackThresholdPct": 80, "dentCostUsd": 90, "repairCostUsd": 520 },
+    "chain_link": { "maxHp": 220, "dentThresholdPct": 40, "crackThresholdPct": 75, "dentCostUsd": 65, "repairCostUsd": 360 }
+  }
+}
