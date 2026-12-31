@@ -81,6 +81,7 @@ namespace BallKick.Game
         private GameObject _backWindowOpenGo;
         private int _runDailyBucketKey;
         private bool _runWasEverTuningDirty;
+        private bool _sessionSkillTaintedByDev;
         public float DamageScale { get; set; } = 1.0f;
         public int CurrentRoomIndex { get; private set; }
         public bool ReduceMotion { get; set; }
@@ -855,7 +856,7 @@ namespace BallKick.Game
         private void RecordAchievementMetric(string metric, int value, bool isCumulativeDelta)
         {
             if (Achievements == null) return;
-            bool dirty = Config != null && Config.IsTuningDirty;
+            bool dirty = _sessionSkillTaintedByDev || (Config != null && Config.IsTuningDirty);
             long utcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var unlocked = Achievements.RecordMetric(metric, value, isCumulativeDelta, dirty, utcMs, SharedSession != null ? SharedSession.LocalClientId : "local_player");
             if (unlocked.Count > 0)
@@ -1660,7 +1661,7 @@ namespace BallKick.Game
             }
             if (SharedSession != null && Player != null)
             {
-                bool dirty = Config != null && Config.IsTuningDirty;
+                bool dirty = _sessionSkillTaintedByDev || (Config != null && Config.IsTuningDirty);
                 SharedSession.PublishPresenceIfDue(
                     nowSessionMs,
                     Player.Position,
@@ -1943,6 +1944,22 @@ namespace BallKick.Game
                     }
                     World.SetTeePosition(Player.GetKickOrigin(World.Bounds, World.BallConfig.RadiusMeters, CurrentRoom.TeePosition.Y));
                 }
+            }
+
+            if (World.IsBallOutOfBounds)
+            {
+                // Suppress kick charging and live-ball skill checks during OOB retrieval (movement stays open!).
+                _keyboardCharging = false;
+                _pointerCharging = false;
+                _comboArmedThisCharge = false;
+                if (IsActionSlowMoActive || (SkillCheck != null && SkillCheck.IsActive))
+                {
+                    EndActionComboSlowMo();
+                }
+                IsCharging = false;
+                CurrentCharge01 = 0f;
+                IsInCancelZone = false;
+                return;
             }
 
             float spinDelta = 0f;
@@ -2499,6 +2516,19 @@ namespace BallKick.Game
                     case SimEventType.WindowShattered:
                         if (_backWindowGlassGo != null) _backWindowGlassGo.SetActive(false);
                         if (_backWindowOpenGo != null) _backWindowOpenGo.SetActive(true);
+                        Ledger.RecordBreak(new PropBreakEvent(
+                            _activeRunId,
+                            "lr_picture_window_break",
+                            "lr_picture_window",
+                            "Picture Window",
+                            "glass",
+                            ev.CostDeltaCents > 0 ? ev.CostDeltaCents : 45000,
+                            ev.KickId,
+                            chainDepth: 0,
+                            position: ev.Position,
+                            impactSpeedMps: ev.ImpactSpeedMps,
+                            shardsAllocated: 0,
+                            burstId: 0));
                         SpawnShatterBurst(ToUnity(ev.Position), Palette.GlassTint, 0, 18);
                         _shakeTrauma = ReduceMotion ? 0f : Mathf.Min(1f, _shakeTrauma + 0.65f);
                         ShowToast("WINDOW SHATTERED! +$450");
@@ -2514,7 +2544,7 @@ namespace BallKick.Game
                         if (CurrentPlayMode == GamePlayMode.DailyEvent)
                         {
                             DailyHighlights?.CheckRollover(DateTime.UtcNow);
-                            bool runDirty = _runWasEverTuningDirty || (Config != null && Config.IsTuningDirty);
+                            bool runDirty = _sessionSkillTaintedByDev || _runWasEverTuningDirty || (Config != null && Config.IsTuningDirty);
                             if (!runDirty && _runDailyBucketKey == ActiveDailyBucketKey)
                             {
                                 RecordAchievementMetric("dailyEventsCompleted", 1, isCumulativeDelta: true);
@@ -2538,7 +2568,7 @@ namespace BallKick.Game
                         if (CurrentPlayMode == GamePlayMode.DailyEvent)
                         {
                             DailyHighlights?.CheckRollover(DateTime.UtcNow);
-                            bool runDirty = _runWasEverTuningDirty || (Config != null && Config.IsTuningDirty);
+                            bool runDirty = _sessionSkillTaintedByDev || _runWasEverTuningDirty || (Config != null && Config.IsTuningDirty);
                             DailyHighlights?.RecordRun(new DailyHighlightEntry(
                                 SharedSession != null ? SharedSession.LocalClientId : "local_player",
                                 SharedSession != null ? SharedSession.DisplayName : "You",
@@ -3221,10 +3251,10 @@ namespace BallKick.Game
                 UiButton(new Rect(dx + 162, dy + 190, 148, 24), ChaosEnabled ? "Chaos: ON" : "Chaos: OFF", _buttonStyle, () => TriggerBus.Fire(RoomTriggerCommand.ToggleChaosMode));
                 UiButton(new Rect(dx + 10, dy + 218, 146, 24), "+ Spawn Peer Bot", _buttonStyle, SpawnPeerBot);
                 UiButton(new Rect(dx + 162, dy + 218, 148, 24), "Clear Peers", _buttonStyle, ClearPeerBots);
-                UiButton(new Rect(dx + 10, dy + 246, 72, 22), "Lv 1", _buttonStyle, () => { World.Skill.SetLevelDirect(1); Config?.MarkTuningDirty(); });
-                UiButton(new Rect(dx + 86, dy + 246, 72, 22), "+250 XP", _buttonStyle, () => { World.Skill.AddXp(250); Config?.MarkTuningDirty(); });
-                UiButton(new Rect(dx + 162, dy + 246, 72, 22), "Lv 10", _buttonStyle, () => { World.Skill.SetLevelDirect(10); Config?.MarkTuningDirty(); });
-                UiButton(new Rect(dx + 238, dy + 246, 72, 22), "S-Rank", _buttonStyle, () => { World.Skill.SetLevelDirect(25); Config?.MarkTuningDirty(); });
+                UiButton(new Rect(dx + 10, dy + 246, 72, 22), "Lv 1", _buttonStyle, () => { World.Skill.SetLevelDirect(1); _sessionSkillTaintedByDev = true; Config?.MarkTuningDirty(); });
+                UiButton(new Rect(dx + 86, dy + 246, 72, 22), "+250 XP", _buttonStyle, () => { World.Skill.AddXp(250); _sessionSkillTaintedByDev = true; Config?.MarkTuningDirty(); });
+                UiButton(new Rect(dx + 162, dy + 246, 72, 22), "Lv 10", _buttonStyle, () => { World.Skill.SetLevelDirect(10); _sessionSkillTaintedByDev = true; Config?.MarkTuningDirty(); });
+                UiButton(new Rect(dx + 238, dy + 246, 72, 22), "S-Rank", _buttonStyle, () => { World.Skill.SetLevelDirect(25); _sessionSkillTaintedByDev = true; Config?.MarkTuningDirty(); });
                 if (SharedSession != null && Presence != null)
                 {
                     string modeLbl = UsingRealtimeTransport ? "REALTIME" : "LOOPBACK";

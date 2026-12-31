@@ -145,5 +145,42 @@ namespace BallKick.SimCore.Tests
             Assert.True(sawOob);
             Assert.True(returned);
         }
+
+        [Fact]
+        public void OutOfBoundsBall_StopsInFlightClearsEligibilityAndReturnsAfterTimeout()
+        {
+            var room = RoomCatalog.CreateBackyardFence();
+            var world = new SimulationWorld(room.Seed, room.Bounds, room.TeePosition, room.Props, roundDurationSeconds: 6f)
+            {
+                IsOpenFenceArena = true,
+                FenceTopHeightMeters = 2.20f,
+                IsEndlessMode = false
+            };
+
+            Assert.True(world.ApplyKick(new KickCommand(new SimVec3(0f, 0.52f, 1f), 1.0f, SimVec3.Zero, 1, 1)));
+            // Advance until ball exits over the fence.
+            for (int i = 0; i < 180 && !world.IsBallOutOfBounds; i++) world.StepTicks(1);
+            Assert.True(world.IsBallOutOfBounds);
+            Assert.False(world.Ball.IsInFlight);
+            Assert.Equal(0, world.GetEligibilitySnapshot().HeightCm);
+            Assert.False(world.GetEligibilitySnapshot().HasPriorSetupKick);
+
+            // Let timed round expire during retrieval -> ball MUST still return after 10s!
+            bool sawLost = false;
+            bool sawReturned = false;
+            for (int i = 0; i < 900; i++)
+            {
+                world.StepTicks(1);
+                foreach (var ev in world.DrainEvents())
+                {
+                    if (ev.Type == SimEventType.RunLost) sawLost = true;
+                    if (ev.Type == SimEventType.BallReturnedFromOob) sawReturned = true;
+                }
+                if (sawReturned) break;
+            }
+            Assert.True(sawLost);
+            Assert.True(sawReturned);
+            Assert.False(world.IsBallOutOfBounds);
+        }
     }
 }

@@ -341,6 +341,10 @@ namespace BallKick.SimCore.Simulation
 
         public BallEligibilitySnapshot GetEligibilitySnapshot()
         {
+            if (IsBallOutOfBounds)
+            {
+                return new BallEligibilitySnapshot(0, 0, -1, false);
+            }
             int heightCm = (int)System.Math.Max(0, System.Math.Round((_ball.Position.Y - (Bounds.Min.Y + BallConfig.RadiusMeters)) * 100f));
             float groundSpeed = (float)System.Math.Sqrt((_ball.Velocity.X * _ball.Velocity.X) + (_ball.Velocity.Z * _ball.Velocity.Z));
             int speedCm = (int)System.Math.Round(groundSpeed * 100f);
@@ -451,11 +455,21 @@ namespace BallKick.SimCore.Simulation
 
             var points = new List<SimVec3>(maxPoints);
             var modParams = ActiveModifiers.ComputeEffectiveParams(isSkillCheckOrSkinTriggered: ActiveModifiers.ActiveModifiers.Count > 0);
+            KickCommand effectiveCmd = command;
+            float overcapMult = 1.0f;
+            if (EnforceSkillProgression)
+            {
+                // Side-effect-free nominal preview (no RNG consumed, no XP awarded).
+                float maxScale = Skill.MaxPowerPct / 100f;
+                effectiveCmd = new KickCommand(command.AimDir, SimVec3.Clamp01(command.Charge01 * maxScale), command.SpinVec, command.TimestampMs, command.KickId, false);
+                overcapMult = Skill.OvercapVelocityMultiplier;
+            }
             SimVec3 pos = TeePosition;
-            SimVec3 vel = BallPhysicsModel.ComputeLaunchVelocity(command, BallConfig) * (modParams.SpeedMultiplierPct / 100f);
-            SimVec3 spin = command.SpinVec * 8.0f;
+            SimVec3 vel = BallPhysicsModel.ComputeLaunchVelocity(effectiveCmd, BallConfig) * ((modParams.SpeedMultiplierPct / 100f) * overcapMult);
+            SimVec3 spin = effectiveCmd.SpinVec * 8.0f;
             float effectiveDrag = BallConfig.AirDrag * (modParams.DragMultiplierPct / 100f);
             float dt = Clock.FixedDeltaSeconds;
+            float r = BallConfig.RadiusMeters;
             int bounces = 0;
 
             for (int step = 0; step < 240 && points.Count < maxPoints && bounces <= maxBounces; step++)
@@ -470,6 +484,23 @@ namespace BallKick.SimCore.Simulation
                 vel = (vel + (accel * dt)) * System.Math.Max(0f, 1f - (effectiveDrag * dt));
                 spin *= System.Math.Max(0f, 1f - (BallConfig.SpinDecay * dt));
                 pos += vel * dt;
+
+                // Stop aim preview cleanly when exiting over the fence or through the open window.
+                if (pos.Z > Bounds.Max.Z - r && vel.Z > 0f)
+                {
+                    if (IsOpenFenceArena && pos.Y >= FenceTopHeightMeters)
+                    {
+                        points.Add(pos);
+                        break;
+                    }
+                    if (HasBreakableWindow && WindowShattered &&
+                        System.Math.Abs(pos.X) <= WindowHalfWidthMeters &&
+                        pos.Y >= WindowMinYMeters && pos.Y <= WindowMaxYMeters)
+                    {
+                        points.Add(pos);
+                        break;
+                    }
+                }
 
                 bool rebound = ResolveRoomBounds(ref pos, ref vel, dt, emitEvents: false);
                 if (rebound)
@@ -616,11 +647,6 @@ namespace BallKick.SimCore.Simulation
 
         private void StepInternal(float dt)
         {
-            if (RunState == RunState.Won || RunState == RunState.Lost)
-            {
-                return;
-            }
-
             if (!IsEndlessMode && RunState == RunState.Running)
             {
                 TimeRemainingSeconds = System.Math.Max(0f, TimeRemainingSeconds - dt);
@@ -628,10 +654,10 @@ namespace BallKick.SimCore.Simulation
                 {
                     RunState = RunState.Lost;
                     Emit(SimEventType.RunLost, null, _ball.Position, 0f, ComboMultiplier, 0);
-                    return;
                 }
             }
 
+            // Always advance the 10-second OOB retrieval timer even after a timed round expires!
             if (IsBallOutOfBounds)
             {
                 OutOfBoundsReturnRemainingSec = System.Math.Max(0f, OutOfBoundsReturnRemainingSec - dt);
@@ -642,6 +668,11 @@ namespace BallKick.SimCore.Simulation
                     RecallBall();
                     Emit(SimEventType.BallReturnedFromOob, null, TeePosition, 0f, ComboMultiplier, 0);
                 }
+                return;
+            }
+
+            if (RunState == RunState.Won || RunState == RunState.Lost)
+            {
                 return;
             }
 
@@ -678,6 +709,11 @@ namespace BallKick.SimCore.Simulation
             // Room bounds collisions (shared with PredictAimArc).
             float r = BallConfig.RadiusMeters;
             bool bouncedRoom = ResolveRoomBounds(ref pos, ref vel, dt, emitEvents: true);
+            if (IsBallOutOfBounds)
+            {
+                // Preserve stopped OOB ball state immediately without overwriting below.
+                return;
+            }
             if (bouncedRoom)
             {
                 MsSinceLastBounce = 0;
