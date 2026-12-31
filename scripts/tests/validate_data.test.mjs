@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { validateDataDirectory, validateIntegerConfigObject, validateKickChargeSchema } from '../validate-data.mjs';
+import { validateDataDirectory, validateIntegerConfigObject, validateKickChargeSchema, validateSkinSchema } from '../validate-data.mjs';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const DATA_DIR = resolve(__dirname, '../../data');
@@ -37,4 +37,14 @@ test('validateKickChargeSchema rejects inverted power, sweet spots, non-ascendin
   assert.ok(errors.some((e) => e.includes('sweetSpot')));
   assert.ok(errors.some((e) => e.includes('ascending')));
   assert.ok(errors.some((e) => e.includes('invalid_payload')));
+});
+
+test('validateSkinSchema rejects bad fortune weights and forbidden do-over keys', () => {
+  const errors = validateSkinSchema({
+    skillKickFakeout: { allowDoOverBounce: true, grantDoOverBounceWindowMs: 500, clearSkillMultiplier: false, suppressChaosPayload: true },
+    fortunes: [{ fortuneId: 'a', weightInt: 40 }, { fortuneId: 'b', weightInt: 40 }],
+  });
+  assert.ok(errors.some((e) => e.includes('allowDoOverBounce')));
+  assert.ok(errors.some((e) => e.includes('clearSkillMultiplier')));
+  assert.ok(errors.some((e) => e.includes('100')));
 });

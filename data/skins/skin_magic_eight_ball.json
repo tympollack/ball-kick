@@ -1,0 +1,53 @@
+{
+  "schemaVersion": "1.0.0",
+  "skinId": "magic_eight_ball",
+  "replacementBallProfile": "soccer",
+  "passiveModifiers": {
+    "armorRatingInt": 25,
+    "massBonusPct": 115,
+    "bounceRetentionPct": 96,
+    "damageBonusPct": 110
+  },
+  "shellWear": {
+    "maxIntegrityInt": 100,
+    "damagePerNormalHitInt": 12,
+    "damagePerConcreteHitInt": 28,
+    "damagePerSkillKickInt": 22,
+    "hairlineThresholdPct": 65,
+    "seepingGooThresholdPct": 30,
+    "allowBurstInCalmMode": 0,
+    "gooPuddle": {
+      "radiusCm": 110,
+      "durationMs": 6000,
+      "slipBoostPct": 130
+    }
+  },
+  "v2GhostReplacement": {
+    "v2GhostModifierEnabled": 0,
+    "ghostDurationMs": 8000,
+    "echoLastFortuneOnFirstBounce": 1,
+    "passThroughOneObstacleEnabled": 1,
+    "tintOpacityPct": 55
+  },
+  "fortuneCooldownMs": 900,
+  "fortunes": [
+    { "fortuneId": "outlook_good", "triangleText": "OUTLOOK GOOD", "category": "boon", "modifierType": "damage_pct", "magnitudeInt": 125, "durationMs": 4000, "weightInt": 25, "calmModeAllowed": 1 },
+    { "fortuneId": "signs_point_yes", "triangleText": "SIGNS POINT YES", "category": "boon", "modifierType": "speed_pct", "magnitudeInt": 120, "durationMs": 3500, "weightInt": 25, "calmModeAllowed": 1 },
+    { "fortuneId": "concentrate_hard", "triangleText": "CONCENTRATE", "category": "focus", "modifierType": "bounce_pct", "magnitudeInt": 115, "durationMs": 4000, "weightInt": 20, "calmModeAllowed": 1 },
+    { "fortuneId": "reply_hazy", "triangleText": "REPLY HAZY", "category": "chaos", "modifierType": "spin_pct", "magnitudeInt": 140, "durationMs": 3000, "weightInt": 15, "calmModeAllowed": 0 },
+    { "fortuneId": "dont_count_on_it", "triangleText": "DON'T COUNT ON IT", "category": "chaos", "modifierType": "heat_spike", "magnitudeInt": 15, "durationMs": 2000, "weightInt": 15, "calmModeAllowed": 0 }
+  ],
+  "skillKickFakeout": {
+    "enabled": 1,
+    "chancePct": 12,
+    "allowInCalmMode": 0,
+    "headlineText": "TRY AGAIN LATER",
+    "cinematicDurationMs": 1100,
+    "ballHitstopTicks": 10,
+    "allowDoOverBounce": false,
+    "clearSkillMultiplier": true,
+    "suppressChaosPayload": true,
+    "criticalFailDamagePct": 0,
+    "heatSpikeOverrideInt": 0
+  }
+}
