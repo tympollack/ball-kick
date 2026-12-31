@@ -109,29 +109,30 @@ public sealed class PlaytestPolishTests
         Assert.Equal("0s", HudFormatter.FormatSeconds(0f));
         Assert.Equal("+3s", HudFormatter.FormatSignedDeltaSeconds(2.6f));
         Assert.Equal("-2s", HudFormatter.FormatSignedDeltaSeconds(-2.1f));
-        Assert.Equal("Ranked Eligible", HudFormatter.FormatEligibilityBadge(false));
-        Assert.Equal("Practice / Tuned (Not Ranked)", HudFormatter.FormatEligibilityBadge(true));
+        Assert.Equal("Daily Event", HudFormatter.FormatEligibilityBadge(false));
+        Assert.Equal("Sandbox / Tuned", HudFormatter.FormatEligibilityBadge(true));
     }
 
     [Fact]
-    public void ConfigRegistryMarksTuningDirtyAndGatesLeaderboardEligibility()
+    public void ConfigRegistryMarksTuningDirtyAndGatesDailyEventGuard()
     {
         var registry = new ConfigRegistry();
         int changedCount = 0;
         registry.Changed += () => changedCount += 1;
 
         Assert.False(registry.IsTuningDirty);
-        Assert.True(registry.IsRunRankedEligible(1200));
-        Assert.False(registry.IsRunRankedEligible(registry.LeaderboardRules.AntiSpikeMaxDamagePerRun + 1));
+        Assert.True(registry.IsDailyEventEligible(1200));
+        Assert.False(registry.IsDailyEventEligible(registry.DailyEventRules.AntiSpikeMaxDamagePerRun + 1));
+        Assert.True(registry.DailyEventRules.AllowUnlimitedDropIns);
 
         registry.SetBankPhysics(new BankPhysicsTuning(85, 15, 12, 50, 40), markDirty: true);
         Assert.True(registry.IsTuningDirty);
-        Assert.False(registry.IsRunRankedEligible(1200));
+        Assert.False(registry.IsDailyEventEligible(1200));
         Assert.True(changedCount >= 1);
 
         registry.ResetTuningToDefaults();
         Assert.False(registry.IsTuningDirty);
-        Assert.True(registry.IsRunRankedEligible(1200));
+        Assert.True(registry.IsDailyEventEligible(1200));
     }
 
     [Fact]

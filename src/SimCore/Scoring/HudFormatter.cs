@@ -5,7 +5,7 @@ namespace BallKick.SimCore.Scoring
 {
     /// <summary>
     /// Pure whole-number display formatters for HUD multipliers, scores, currency,
-    /// timers, and ranked eligibility badges (never computes scoring math).
+    /// timers, and Daily Event / Sandbox status badges (never computes scoring math).
     /// </summary>
     public static class HudFormatter
     {
@@ -53,6 +53,6 @@ namespace BallKick.SimCore.Scoring
         }
 
         public static string FormatEligibilityBadge(bool isTuningDirty) =>
-            isTuningDirty ? "Practice / Tuned (Not Ranked)" : "Ranked Eligible";
+            isTuningDirty ? "Sandbox / Tuned" : "Daily Event";
     }
 }

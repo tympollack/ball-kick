@@ -130,44 +130,57 @@ namespace BallKick.SimCore.Config
     }
 
     /// <summary>
-    /// Whole-number daily leaderboard rules mirroring data/leaderboard_config.json.
+    /// Whole-number daily event sanity guardrails mirroring data/leaderboard_config.json.
+    /// Ball-Kick uses casual Daily Events with one shared room per window (no ranked ladders).
     /// </summary>
-    public readonly struct LeaderboardRulesConfig
+    public readonly struct DailyEventRulesConfig
     {
         public int ResetUtcHour { get; }
+        public bool AllowUnlimitedDropIns { get; }
         public int DailyCountedRunsCap { get; }
         public int AntiSpikeMaxDamagePerRun { get; }
         public int EmptyBoardParScoreInt { get; }
+        public int MaxVisibleBalls { get; }
+        public int SceneHpScalePct { get; }
 
-        public LeaderboardRulesConfig(
+        public DailyEventRulesConfig(
             int resetUtcHour,
+            int allowUnlimitedDropIns,
             int dailyCountedRunsCap,
             int antiSpikeMaxDamagePerRun,
-            int emptyBoardParScoreInt)
+            int emptyBoardParScoreInt,
+            int maxVisibleBalls = 24,
+            int sceneHpScalePct = 100)
         {
             ResetUtcHour = resetUtcHour < 0 ? 0 : (resetUtcHour > 23 ? 23 : resetUtcHour);
-            DailyCountedRunsCap = dailyCountedRunsCap < 1 ? 1 : dailyCountedRunsCap;
+            AllowUnlimitedDropIns = allowUnlimitedDropIns != 0;
+            DailyCountedRunsCap = dailyCountedRunsCap < 0 ? 0 : dailyCountedRunsCap;
             AntiSpikeMaxDamagePerRun = antiSpikeMaxDamagePerRun < 100 ? 100 : antiSpikeMaxDamagePerRun;
             EmptyBoardParScoreInt = emptyBoardParScoreInt < 0 ? 0 : emptyBoardParScoreInt;
+            MaxVisibleBalls = maxVisibleBalls < 1 ? 1 : maxVisibleBalls;
+            SceneHpScalePct = sceneHpScalePct < 10 ? 10 : sceneHpScalePct;
         }
 
-        public static LeaderboardRulesConfig Default => new LeaderboardRulesConfig(
+        public static DailyEventRulesConfig Default => new DailyEventRulesConfig(
             resetUtcHour: 0,
-            dailyCountedRunsCap: 3,
+            allowUnlimitedDropIns: 1,
+            dailyCountedRunsCap: 0,
             antiSpikeMaxDamagePerRun: 25000,
-            emptyBoardParScoreInt: 1200);
+            emptyBoardParScoreInt: 1200,
+            maxVisibleBalls: 24,
+            sceneHpScalePct: 100);
     }
 
     /// <summary>
     /// Authoritative pure-C# registry holding active integer configs and tracking
-    /// whether any live playtest/DevOverlay tuning knob has dirtied the run for rankings.
+    /// whether any live playtest/DevOverlay tuning knob has switched the run to Sandbox / Tuned.
     /// </summary>
     public sealed class ConfigRegistry
     {
         public BankPhysicsTuning BankPhysics { get; private set; }
         public DragAimConfig DragAim { get; private set; }
         public CameraFollowConfig CameraFollow { get; private set; }
-        public LeaderboardRulesConfig LeaderboardRules { get; private set; }
+        public DailyEventRulesConfig DailyEventRules { get; private set; }
         public bool IsTuningDirty { get; private set; }
 
         public event Action Changed = delegate { };
@@ -177,7 +190,7 @@ namespace BallKick.SimCore.Config
             BankPhysics = BankPhysicsTuning.Default;
             DragAim = DragAimConfig.Default;
             CameraFollow = CameraFollowConfig.Default;
-            LeaderboardRules = LeaderboardRulesConfig.Default;
+            DailyEventRules = DailyEventRulesConfig.Default;
             IsTuningDirty = false;
         }
 
@@ -202,9 +215,9 @@ namespace BallKick.SimCore.Config
             Changed?.Invoke();
         }
 
-        public void SetLeaderboardRules(LeaderboardRulesConfig rules)
+        public void SetDailyEventRules(DailyEventRulesConfig rules)
         {
-            LeaderboardRules = rules;
+            DailyEventRules = rules;
             Changed?.Invoke();
         }
 
@@ -224,11 +237,11 @@ namespace BallKick.SimCore.Config
             Changed?.Invoke();
         }
 
-        public bool IsRunRankedEligible(int totalDamageUsd)
+        public bool IsDailyEventEligible(int totalDamageUsd)
         {
             if (IsTuningDirty) return false;
             if (totalDamageUsd < 0) return false;
-            if (totalDamageUsd > LeaderboardRules.AntiSpikeMaxDamagePerRun) return false;
+            if (totalDamageUsd > DailyEventRules.AntiSpikeMaxDamagePerRun) return false;
             return true;
         }
     }

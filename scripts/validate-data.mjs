@@ -39,7 +39,7 @@ export function validateDataDirectory(dataDir) {
     'materials.json': ['wallRestitutionPct', 'floorFrictionPct', 'linearDragPctPerSec', 'angularDragPctPerSec', 'restSpeedThresholdCmPerSec'],
     'kick_charge_and_skill_check.json': ['fullPowerDragViewportHeightPct', 'dragDeadzoneViewportHeightPct', 'dragPolarityInverted'],
     'dev_overlay_config.json': ['camera', 'tabs'],
-    'leaderboard_config.json': ['resetUtcHour', 'dailyCountedRunsCap', 'antiSpikeMaxDamagePerRun', 'emptyBoardParScoreInt'],
+    'leaderboard_config.json': ['resetUtcHour', 'allowUnlimitedDropIns', 'antiSpikeMaxDamagePerRun', 'emptyBoardParScoreInt', 'maxVisibleBalls', 'sceneHpScalePct'],
   };
 
   for (const fileName of INTEGER_CONFIG_FILES) {

@@ -1457,7 +1457,7 @@ namespace BallKick.Game
 
             var snap = World.CaptureSnapshot();
             bool isDirty = Config != null && Config.IsTuningDirty;
-            bool rankedEligible = Config != null && Config.IsRunRankedEligible(Mathf.RoundToInt(Ledger.TotalDamageUsd));
+            bool eventEligible = Config != null && Config.IsDailyEventEligible(Mathf.RoundToInt(Ledger.TotalDamageUsd));
 
             // Top-left goal & damage ledger card.
             DrawRect(new Rect(16, 16, 298, 110), new Color(0.10f, 0.09f, 0.08f, 0.88f));
@@ -1469,8 +1469,8 @@ namespace BallKick.Game
             GUI.Label(new Rect(156, 44, 148, 30), HudFormatter.FormatCurrencyUsd(Ledger.TotalDamageUsd), _valueStyle);
             GUI.Label(new Rect(28, 80, 274, 20), $"Kicks: {snap.KicksTaken}  •  Max Chain: {HudFormatter.FormatMultiplier(Mathf.Max(1, Ledger.MaxChain))}  •  Grade: {DestructionLedgerReducer.ComputeGrade(Ledger.TotalDamageUsd, CurrentRoom.Par.GoldDamageUsd)}", _smallStyle);
 
-            // Compact eligibility badge.
-            Color badgeColor = rankedEligible ? Palette.HudSuccessGreen : Palette.HudAccentGold;
+            // Compact Daily Event / Sandbox dev-tuning guard badge.
+            Color badgeColor = eventEligible ? Palette.HudSuccessGreen : Palette.HudAccentGold;
             Color prevSmall = _smallStyle.normal.textColor;
             _smallStyle.normal.textColor = badgeColor;
             GUI.Label(new Rect(28, 102, 274, 20), HudFormatter.FormatEligibilityBadge(isDirty), _smallStyle);
@@ -1527,7 +1527,7 @@ namespace BallKick.Game
             if (_showTuningDrawer && Config != null)
             {
                 DrawRect(new Rect(16, 220, 298, 134), new Color(0.08f, 0.07f, 0.06f, 0.94f));
-                GUI.Label(new Rect(24, 224, 282, 18), "Ball & Physics Tuning (sets Practice mode)", _headerStyle);
+                GUI.Label(new Rect(24, 224, 282, 18), "Ball & Physics Tuning (sets Sandbox mode)", _headerStyle);
                 var bp = Config.BankPhysics;
                 int wallPct = Mathf.RoundToInt(GUI.HorizontalSlider(new Rect(150, 248, 148, 16), bp.WallRestitutionPct, 20, 95));
                 GUI.Label(new Rect(24, 245, 124, 18), $"Wall Bounce: {wallPct}%", _receiptStyle);
@@ -1606,7 +1606,7 @@ namespace BallKick.Game
                 GUI.Label(new Rect(mx + 16, my + 56, mw - 32, 22), $"Damage: {HudFormatter.FormatCurrencyUsd(receipt.TotalDamageUsd)} (Base {HudFormatter.FormatCurrencyUsd(receipt.BaseDamageUsd)})  •  Grade {receipt.Grade}  •  {splitStr}", _smallStyle);
 
                 prevSmall = _smallStyle.normal.textColor;
-                _smallStyle.normal.textColor = rankedEligible ? Palette.HudSuccessGreen : Palette.HudAccentGold;
+                _smallStyle.normal.textColor = eventEligible ? Palette.HudSuccessGreen : Palette.HudAccentGold;
                 GUI.Label(new Rect(mx + 16, my + 78, mw - 32, 20), HudFormatter.FormatEligibilityBadge(isDirty), _smallStyle);
                 _smallStyle.normal.textColor = prevSmall;
 
