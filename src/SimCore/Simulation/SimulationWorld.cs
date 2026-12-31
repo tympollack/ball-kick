@@ -41,7 +41,7 @@ namespace BallKick.SimCore.Simulation
         public BankPhysicsTuning? ActiveBankTuning { get; private set; }
         public float DamageScale { get; set; } = 1.0f;
         public RoomBounds Bounds { get; }
-        public SimVec3 TeePosition { get; }
+        public SimVec3 TeePosition { get; private set; }
         public float RoundDurationSeconds { get; }
 
         public RunState RunState { get; private set; } = RunState.Ready;
@@ -217,6 +217,22 @@ namespace BallKick.SimCore.Simulation
             BallConfig.AirDrag = tuning.LinearDragPerSec;
             BallConfig.SpinDecay = tuning.AngularDragPerSec;
             BallConfig.RestSpeedThresholdMps = tuning.RestSpeedThresholdMps;
+        }
+
+        public bool IsPropShattered(int index) => index >= 0 && index < _shattered.Length && _shattered[index];
+
+        public void SetTeePosition(SimVec3 teePosition)
+        {
+            float pad = BallConfig.RadiusMeters + 0.04f;
+            TeePosition = new SimVec3(
+                SimVec3.ClampFloat(teePosition.X, Bounds.Min.X + pad, Bounds.Max.X - pad),
+                SimVec3.ClampFloat(teePosition.Y, Bounds.Min.Y + BallConfig.RadiusMeters, Bounds.Max.Y - BallConfig.RadiusMeters),
+                SimVec3.ClampFloat(teePosition.Z, Bounds.Min.Z + pad, Bounds.Max.Z - pad));
+
+            if (!_ball.IsInFlight)
+            {
+                _ball = new BallState(TeePosition, SimVec3.Zero, SimVec3.Zero, false, 0f, 0f);
+            }
         }
 
         public void RecallBall()

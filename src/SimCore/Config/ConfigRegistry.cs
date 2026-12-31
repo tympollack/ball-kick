@@ -172,6 +172,45 @@ namespace BallKick.SimCore.Config
     }
 
     /// <summary>
+    /// Whole-number free avatar movement configuration mirroring data/dev_overlay_config.json.
+    /// </summary>
+    public readonly struct PlayerMoveConfig
+    {
+        public int WalkSpeedCmPerSec { get; }
+        public int SprintSpeedCmPerSec { get; }
+        public int PlayerRadiusCm { get; }
+        public int BallFollowOffsetCm { get; }
+        public int WallMarginCm { get; }
+
+        public PlayerMoveConfig(
+            int walkSpeedCmPerSec,
+            int sprintSpeedCmPerSec,
+            int playerRadiusCm,
+            int ballFollowOffsetCm,
+            int wallMarginCm)
+        {
+            WalkSpeedCmPerSec = walkSpeedCmPerSec < 50 ? 50 : walkSpeedCmPerSec;
+            SprintSpeedCmPerSec = sprintSpeedCmPerSec < WalkSpeedCmPerSec ? WalkSpeedCmPerSec : sprintSpeedCmPerSec;
+            PlayerRadiusCm = playerRadiusCm < 15 ? 15 : playerRadiusCm;
+            BallFollowOffsetCm = ballFollowOffsetCm < 25 ? 25 : ballFollowOffsetCm;
+            WallMarginCm = wallMarginCm < 0 ? 0 : wallMarginCm;
+        }
+
+        public float WalkSpeedMps => WalkSpeedCmPerSec / 100f;
+        public float SprintSpeedMps => SprintSpeedCmPerSec / 100f;
+        public float PlayerRadiusM => PlayerRadiusCm / 100f;
+        public float BallFollowOffsetM => BallFollowOffsetCm / 100f;
+        public float WallMarginM => WallMarginCm / 100f;
+
+        public static PlayerMoveConfig Default => new PlayerMoveConfig(
+            walkSpeedCmPerSec: 420,
+            sprintSpeedCmPerSec: 660,
+            playerRadiusCm: 34,
+            ballFollowOffsetCm: 58,
+            wallMarginCm: 12);
+    }
+
+    /// <summary>
     /// Authoritative pure-C# registry holding active integer configs and tracking
     /// whether any live playtest/DevOverlay tuning knob has switched the run to Sandbox / Tuned.
     /// </summary>
@@ -180,6 +219,7 @@ namespace BallKick.SimCore.Config
         public BankPhysicsTuning BankPhysics { get; private set; }
         public DragAimConfig DragAim { get; private set; }
         public CameraFollowConfig CameraFollow { get; private set; }
+        public PlayerMoveConfig PlayerMove { get; private set; }
         public DailyEventRulesConfig DailyEventRules { get; private set; }
         public bool IsTuningDirty { get; private set; }
 
@@ -190,6 +230,7 @@ namespace BallKick.SimCore.Config
             BankPhysics = BankPhysicsTuning.Default;
             DragAim = DragAimConfig.Default;
             CameraFollow = CameraFollowConfig.Default;
+            PlayerMove = PlayerMoveConfig.Default;
             DailyEventRules = DailyEventRulesConfig.Default;
             IsTuningDirty = false;
         }
@@ -215,6 +256,13 @@ namespace BallKick.SimCore.Config
             Changed?.Invoke();
         }
 
+        public void SetPlayerMove(PlayerMoveConfig config, bool markDirty = false)
+        {
+            PlayerMove = config;
+            if (markDirty) IsTuningDirty = true;
+            Changed?.Invoke();
+        }
+
         public void SetDailyEventRules(DailyEventRulesConfig rules)
         {
             DailyEventRules = rules;
@@ -233,6 +281,7 @@ namespace BallKick.SimCore.Config
             BankPhysics = BankPhysicsTuning.Default;
             DragAim = DragAimConfig.Default;
             CameraFollow = CameraFollowConfig.Default;
+            PlayerMove = PlayerMoveConfig.Default;
             IsTuningDirty = false;
             Changed?.Invoke();
         }

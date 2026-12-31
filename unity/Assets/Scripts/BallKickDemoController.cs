@@ -9,6 +9,7 @@ using BallKick.SimCore.Hazards;
 using BallKick.SimCore.Levels;
 using BallKick.SimCore.Math;
 using BallKick.SimCore.Modifiers;
+using BallKick.SimCore.Movement;
 using BallKick.SimCore.Progression;
 using BallKick.SimCore.Scoring;
 using BallKick.SimCore.Simulation;
@@ -32,6 +33,7 @@ namespace BallKick.Game
 
         public SimulationWorld World { get; private set; }
         public ConfigRegistry Config { get; private set; }
+        public PlayerMover Player { get; private set; }
         public DestructionSolver Solver { get; private set; }
         public DestructionLedgerReducer Ledger { get; private set; }
         public TimeTrialSessionController Trial { get; private set; }
@@ -223,6 +225,7 @@ namespace BallKick.Game
         {
             if (Config == null) return;
             _dragAim?.UpdateConfig(Config.DragAim);
+            Player?.UpdateConfig(Config.PlayerMove);
             if (World != null && Config.IsTuningDirty)
             {
                 World.ApplyBankPhysicsTuning(Config.BankPhysics);
@@ -354,6 +357,16 @@ namespace BallKick.Game
 
             float duration = mode == TrialMode.MaxDamageIn60s ? 60f : CurrentRoom.RoundDurationSeconds;
             World = new SimulationWorld(CurrentRoom.Seed, CurrentRoom.Bounds, CurrentRoom.TeePosition, CurrentRoom.Props, duration);
+            if (Player == null)
+            {
+                Player = new PlayerMover(Config != null ? Config.PlayerMove : PlayerMoveConfig.Default, CurrentRoom.TeePosition);
+            }
+            else
+            {
+                Player.UpdateConfig(Config != null ? Config.PlayerMove : PlayerMoveConfig.Default);
+            }
+            Player.Reset(CurrentRoom.TeePosition, SimVec3.Forward);
+            _currentAimDirXZ = Vector3.forward;
             if (Config != null && Config.IsTuningDirty)
             {
                 World.ApplyBankPhysicsTuning(Config.BankPhysics);
@@ -835,9 +848,17 @@ namespace BallKick.Game
                 }
             }
             UpdateAimArc();
-            if (_avatarRig != null)
+            if (_avatarRig != null && Player != null)
             {
-                _avatarRig.ApplyVisualPose(World.TeePosition, _currentAimDirXZ, IsCharging, CurrentCharge01, ReduceMotion, Time.deltaTime);
+                _avatarRig.ApplyVisualPose(
+                    ToUnity(Player.Position),
+                    _currentAimDirXZ,
+                    Player.IsMoving,
+                    Player.IsSprinting,
+                    IsCharging,
+                    CurrentCharge01,
+                    ReduceMotion,
+                    Time.deltaTime);
             }
             UpdateCamera(Time.unscaledDeltaTime);
             if (CurrentRoom != null && CurrentRoom.Theme == "backyard")
@@ -899,12 +920,30 @@ namespace BallKick.Game
             }
 
             var kb = Keyboard.current;
+            var camFwd = _cam != null ? new SimVec3(_cam.transform.forward.x, 0f, _cam.transform.forward.z) : SimVec3.Forward;
+            var camRight = _cam != null ? new SimVec3(_cam.transform.right.x, 0f, _cam.transform.right.z) : new SimVec3(1f, 0f, 0f);
             if (kb != null)
             {
-                float aimDelta = 0f;
-                if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) aimDelta -= 1f;
-                if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) aimDelta += 1f;
-                CurrentAimX = Mathf.Clamp(CurrentAimX + aimDelta * Time.deltaTime * 1.15f, -0.75f, 0.75f);
+                float moveRight = 0f;
+                float moveForward = 0f;
+                if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) moveRight -= 1f;
+                if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) moveRight += 1f;
+                if (kb.sKey.isPressed || kb.downArrowKey.isPressed) moveForward -= 1f;
+                if (kb.wKey.isPressed || kb.upArrowKey.isPressed) moveForward += 1f;
+                bool sprint = kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed;
+
+                if (Player != null)
+                {
+                    Player.Step(moveRight, moveForward, sprint, camFwd, camRight, World.Bounds, CurrentRoom.Props, World.IsPropShattered, Time.deltaTime);
+                    if (Player.IsMoving)
+                    {
+                        if (!IsCharging)
+                        {
+                            _currentAimDirXZ = new Vector3(Player.FacingDirXZ.X, 0f, Player.FacingDirXZ.Z).normalized;
+                        }
+                        World.SetTeePosition(Player.GetKickOrigin(World.Bounds, World.BallConfig.RadiusMeters, CurrentRoom.TeePosition.Y));
+                    }
+                }
 
                 float spinDelta = 0f;
                 if (kb.qKey.isPressed) spinDelta -= 1f;
@@ -968,8 +1007,6 @@ namespace BallKick.Game
                 pointerUp |= true;
             }
 
-            var camFwd = _cam != null ? new SimVec3(_cam.transform.forward.x, 0f, _cam.transform.forward.z) : SimVec3.Forward;
-            var camRight = _cam != null ? new SimVec3(_cam.transform.right.x, 0f, _cam.transform.right.z) : new SimVec3(1f, 0f, 0f);
             bool escCancel = kb != null && kb.escapeKey.wasPressedThisFrame;
 
             if (pointerDown && !_pointerCharging && !IsPointerOverOverlay(pointerPos))
@@ -1038,7 +1075,7 @@ namespace BallKick.Game
             long ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (cancelled) return KickCommand.Cancelled(id, ts);
             float ny = 0.14f + (0.24f * CurrentCharge01);
-            var dir = new SimVec3(CurrentAimX, ny, 1f).Normalized;
+            var dir = new SimVec3(_currentAimDirXZ.x, ny, _currentAimDirXZ.z).Normalized;
             var spin = HoldAimKickBuilder.ComputeDefaultSpin(dir, CurrentSpin, CurrentCharge01);
             return new KickCommand(dir, Mathf.Max(0.1f, CurrentCharge01), spin, ts, id, false);
         }
@@ -1380,6 +1417,10 @@ namespace BallKick.Game
         public void RestartDemo()
         {
             World.Reset();
+            Player?.Reset(CurrentRoom.TeePosition, SimVec3.Forward);
+            _currentAimDirXZ = Vector3.forward;
+            World.SetTeePosition(CurrentRoom.TeePosition);
+            _followCam?.SnapToRoom(_cam, Config != null ? Config.CameraFollow : CameraFollowConfig.Default, CurrentRoom.TeePosition, CurrentRoom.Bounds);
             ResetRunStateInternal();
             ShowToast($"{CurrentRoom.DisplayName} reset!");
         }
@@ -1573,8 +1614,8 @@ namespace BallKick.Game
             }
 
             // Bottom control hint.
-            DrawRect(new Rect((vw - 680) * 0.5f, vh - 34, 680, 24), new Color(0.08f, 0.07f, 0.06f, 0.90f));
-            GUI.Label(new Rect((vw - 680) * 0.5f, vh - 33, 680, 22), "Hold LMB + Drag (or A/D + Space) Kick  •  1/2/3 Rooms  •  Q/E Spin  •  RMB/Esc Cancel  •  C Recall  •  R Restart", _smallStyle);
+            DrawRect(new Rect((vw - 780) * 0.5f, vh - 34, 780, 24), new Color(0.08f, 0.07f, 0.06f, 0.90f));
+            GUI.Label(new Rect((vw - 780) * 0.5f, vh - 33, 780, 22), "WASD/Arrows Move (Shift Sprint)  •  Hold LMB + Drag (or Space) Kick  •  Q/E Spin  •  RMB/Esc Cancel  •  C Recall  •  1/2/3 Rooms  •  R Reset", _smallStyle);
 
             if (_toastTimer > 0f && !string.IsNullOrEmpty(_lastToast))
             {

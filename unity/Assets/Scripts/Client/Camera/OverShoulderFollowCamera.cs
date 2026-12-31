@@ -90,7 +90,7 @@ namespace BallKick.Game.Client.CameraRig
             // Keep inside room walls with slight margin so geometry never clips camera.
             basePos.x = Mathf.Clamp(basePos.x, bounds.Min.X + 0.55f, bounds.Max.X - 0.55f);
             basePos.y = Mathf.Clamp(basePos.y, 0.8f, bounds.Max.Y - 0.35f);
-            basePos.z = Mathf.Max(basePos.z, bounds.Min.Z - 2.3f);
+            basePos.z = Mathf.Clamp(basePos.z, bounds.Min.Z - 2.3f, bounds.Max.Z - 1.8f);
             return basePos;
         }
 
@@ -109,11 +109,15 @@ namespace BallKick.Game.Client.CameraRig
 
             if (ballInFlight && !reduceMotion)
             {
-                Vector3 biasedBall = new Vector3(ballPos.x * 0.35f, cfg.LookHeightM, Mathf.Clamp(ballPos.z, teePos.Z + 1.5f, bounds.Max.Z - 0.4f));
+                Vector3 biasedBall = new Vector3(ballPos.x * 0.35f, cfg.LookHeightM, Mathf.Clamp(ballPos.z, bounds.Min.Z + 1.0f, bounds.Max.Z - 0.4f));
                 return Vector3.Lerp(roomCenter, biasedBall, 1f - cfg.CenterBias01);
             }
 
-            return Vector3.Lerp(new Vector3(teePos.X, cfg.LookHeightM, teePos.Z + 3.6f), roomCenter, cfg.CenterBias01);
+            Vector3 forwardOfPlayer = new Vector3(
+                Mathf.Clamp(teePos.X, bounds.Min.X + 0.8f, bounds.Max.X - 0.8f),
+                cfg.LookHeightM,
+                Mathf.Clamp(teePos.Z + 3.6f, bounds.Min.Z + 1.8f, bounds.Max.Z - 0.25f));
+            return Vector3.Lerp(forwardOfPlayer, roomCenter, cfg.CenterBias01);
         }
     }
 }

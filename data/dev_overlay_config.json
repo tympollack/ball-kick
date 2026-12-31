@@ -9,6 +9,13 @@
     "fovDeg": 60,
     "lookHeightCm": 92
   },
+  "movement": {
+    "walkSpeedCmPerSec": 420,
+    "sprintSpeedCmPerSec": 660,
+    "playerRadiusCm": 34,
+    "ballFollowOffsetCm": 58,
+    "wallMarginCm": 12
+  },
   "tabs": [
     {
       "id": "ball_and_physics",

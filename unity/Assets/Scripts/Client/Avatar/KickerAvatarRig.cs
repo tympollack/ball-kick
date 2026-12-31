@@ -24,6 +24,7 @@ namespace BallKick.Game.Client.Avatar
         private float _swingDuration = 0.28f;
         private float _currentYawDeg;
         private float _currentLeanDeg;
+        private float _walkPhase;
 
         public void Initialize(Shader litShader)
         {
@@ -100,12 +101,14 @@ namespace BallKick.Game.Client.Avatar
         }
 
         /// <summary>
-        /// Updates purely visual avatar pose from tee position, aim direction, charge,
-        /// and reduceMotion flag. Never mutates simulation state.
+        /// Updates purely visual avatar pose from live player position, facing/aim direction,
+        /// walk state, charge, and reduceMotion flag. Never mutates simulation state.
         /// </summary>
         public void ApplyVisualPose(
-            SimVec3 teePosition,
+            Vector3 playerWorldPos,
             Vector3 aimDirXZ,
+            bool isMoving,
+            bool isSprinting,
             bool isCharging,
             float charge01,
             bool reduceMotion,
@@ -113,27 +116,26 @@ namespace BallKick.Game.Client.Avatar
         {
             if (TorsoPivot == null) return;
 
-            // Stand just behind the tee so the kicker's foot meets the ball cleanly.
             Vector3 flatAim = new Vector3(aimDirXZ.x, 0f, aimDirXZ.z);
             if (flatAim.sqrMagnitude < 1e-4f) flatAim = Vector3.forward;
             else flatAim.Normalize();
 
-            Vector3 standPos = new Vector3(teePosition.X, 0f, teePosition.Z) - flatAim * 0.56f;
-            transform.localPosition = standPos;
+            transform.localPosition = new Vector3(playerWorldPos.x, 0f, playerWorldPos.z);
 
             float targetYaw = Mathf.Atan2(flatAim.x, flatAim.z) * Mathf.Rad2Deg;
             _currentYawDeg = Mathf.LerpAngle(_currentYawDeg, targetYaw, Mathf.Clamp01(dt * 12f));
             transform.localRotation = Quaternion.Euler(0f, _currentYawDeg, 0f);
 
             float targetLean = 0f;
+            float leftLegPitch = 0f;
             float rightLegPitch = 0f;
             float wobble = 0f;
+            float bobY = 0f;
 
             if (_swingTimer > 0f)
             {
                 _swingTimer -= dt;
                 float t = 1f - Mathf.Clamp01(_swingTimer / _swingDuration);
-                // Fast forward follow-through, smooth settle.
                 float arc = Mathf.Sin(t * Mathf.PI);
                 rightLegPitch = Mathf.Lerp(32f, -68f, t < 0.45f ? t / 0.45f : 1f) * (1f - t * 0.35f);
                 targetLean = 10f * arc;
@@ -143,20 +145,36 @@ namespace BallKick.Game.Client.Avatar
                 float c = Mathf.Clamp01(charge01);
                 targetLean = -14f * c;
                 rightLegPitch = 42f * c;
+                leftLegPitch = -8f * c;
                 if (c >= 0.96f && !reduceMotion)
                 {
                     wobble = Mathf.Sin(Time.unscaledTime * 22f) * 3.5f;
                 }
             }
+            else if (isMoving)
+            {
+                float strideRate = isSprinting ? 13.5f : 9.2f;
+                float strideDeg = isSprinting ? 38f : 26f;
+                _walkPhase += dt * strideRate;
+                float swing = Mathf.Sin(_walkPhase);
+                leftLegPitch = swing * strideDeg;
+                rightLegPitch = -swing * strideDeg;
+                targetLean = isSprinting ? 10f : 5f;
+                if (!reduceMotion)
+                {
+                    bobY = Mathf.Abs(Mathf.Cos(_walkPhase)) * (isSprinting ? 0.055f : 0.032f);
+                }
+            }
 
             _currentLeanDeg = Mathf.Lerp(_currentLeanDeg, targetLean + wobble, Mathf.Clamp01(dt * 14f));
+            TorsoPivot.localPosition = new Vector3(0f, 0.55f + bobY, 0f);
             TorsoPivot.localRotation = Quaternion.Euler(_currentLeanDeg, 0f, 0f);
 
             float squash = (!reduceMotion && isCharging) ? (1f - charge01 * 0.06f) : 1f;
             TorsoPivot.localScale = new Vector3(1f / Mathf.Sqrt(squash), squash, 1f / Mathf.Sqrt(squash));
 
             FootRight.localRotation = Quaternion.Euler(rightLegPitch, 0f, 0f);
-            FootLeft.localRotation = Quaternion.Euler(isCharging ? -8f * charge01 : 0f, 0f, 0f);
+            FootLeft.localRotation = Quaternion.Euler(leftLegPitch, 0f, 0f);
         }
 
         private void OnDestroy()
