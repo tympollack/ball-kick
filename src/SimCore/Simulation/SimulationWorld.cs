@@ -9,6 +9,7 @@ using BallKick.SimCore.KickCharge;
 using BallKick.SimCore.Materials;
 using BallKick.SimCore.Math;
 using BallKick.SimCore.Modifiers;
+using BallKick.SimCore.Progression;
 using BallKick.SimCore.Random;
 
 namespace BallKick.SimCore.Simulation
@@ -43,6 +44,20 @@ namespace BallKick.SimCore.Simulation
         public EnvironmentSurfaceDamageSystem EnvironmentDamage { get; } = new EnvironmentSurfaceDamageSystem();
         public BallHitstopCoordinator Hitstop { get; } = new BallHitstopCoordinator();
         public KickTelemetryRingBuffer KickTelemetry { get; } = new KickTelemetryRingBuffer();
+        public KickerSkillProgression Skill { get; } = new KickerSkillProgression();
+        public bool EnforceSkillProgression { get; set; }
+        public float LastKickShankDeg { get; private set; }
+        public bool IsOpenFenceArena { get; set; }
+        public float FenceTopHeightMeters { get; set; } = 2.20f;
+        public bool HasBreakableWindow { get; set; }
+        public bool WindowShattered { get; private set; }
+        public float WindowHalfWidthMeters { get; set; } = 2.15f;
+        public float WindowMinYMeters { get; set; } = 1.45f;
+        public float WindowMaxYMeters { get; set; } = 3.25f;
+        public bool IsBallOutOfBounds { get; private set; }
+        public float OutOfBoundsReturnRemainingSec { get; private set; }
+        public string OutOfBoundsReason { get; private set; } = string.Empty;
+        public const float OobReturnDurationSeconds = 10.0f;
         public bool HasPriorSetupKick { get; private set; }
         public int MsSinceLastBounce { get; private set; } = -1;
         public BankPhysicsTuning? ActiveBankTuning { get; private set; }
@@ -170,6 +185,11 @@ namespace BallKick.SimCore.Simulation
             KickTelemetry.Clear();
             HasPriorSetupKick = false;
             MsSinceLastBounce = -1;
+            WindowShattered = false;
+            IsBallOutOfBounds = false;
+            OutOfBoundsReturnRemainingSec = 0f;
+            OutOfBoundsReason = string.Empty;
+            LastKickShankDeg = 0f;
 
             RunState = RunState.Ready;
             TotalCostCents = 0;
@@ -193,7 +213,7 @@ namespace BallKick.SimCore.Simulation
 
         public bool ApplyKick(KickCommand command)
         {
-            if (RunState == RunState.Won || RunState == RunState.Lost)
+            if (RunState == RunState.Won || RunState == RunState.Lost || IsBallOutOfBounds)
             {
                 return false;
             }
@@ -214,9 +234,25 @@ namespace BallKick.SimCore.Simulation
                 RecallBall();
             }
 
-            SimVec3 launchVel = BallPhysicsModel.ComputeLaunchVelocity(command, BallConfig);
+            KickCommand effectiveCmd = command;
+            float overcapMult = 1.0f;
+            LastKickShankDeg = 0f;
+            if (EnforceSkillProgression)
+            {
+                var skillRes = Skill.ApplyToKick(command, Rng);
+                effectiveCmd = skillRes.AdjustedCommand;
+                overcapMult = Skill.OvercapVelocityMultiplier;
+                LastKickShankDeg = skillRes.ShankAngleDeg;
+                Skill.AddXp(12);
+                if (skillRes.WasShanked)
+                {
+                    Emit(SimEventType.KickShanked, null, TeePosition, skillRes.ShankAngleDeg, ComboMultiplier, 0, command.KickId);
+                }
+            }
+
+            SimVec3 launchVel = BallPhysicsModel.ComputeLaunchVelocity(effectiveCmd, BallConfig) * overcapMult;
             launchVel = ActiveModifiers.OnLaunch(launchVel, isSkillCheckOrSkinTriggered: ActiveModifiers.ActiveModifiers.Count > 0);
-            SimVec3 spin = command.SpinVec * 8.0f;
+            SimVec3 spin = effectiveCmd.SpinVec * 8.0f;
             _ball = new BallState(TeePosition, launchVel, spin, true, 0f, 0f);
             _activeKickId = command.KickId;
             KicksTaken += 1;
@@ -233,7 +269,7 @@ namespace BallKick.SimCore.Simulation
         /// </summary>
         public bool ApplyAerialComboKick(KickCommand command, int bonusMultiplierInt = 1)
         {
-            if (RunState == RunState.Won || RunState == RunState.Lost || !_ball.IsInFlight)
+            if (RunState == RunState.Won || RunState == RunState.Lost || !_ball.IsInFlight || IsBallOutOfBounds)
             {
                 return false;
             }
@@ -247,10 +283,26 @@ namespace BallKick.SimCore.Simulation
                 StartRun();
             }
 
+            KickCommand effectiveCmd = command;
+            float overcapMult = 1.0f;
+            LastKickShankDeg = 0f;
+            if (EnforceSkillProgression)
+            {
+                var skillRes = Skill.ApplyToKick(command, Rng);
+                effectiveCmd = skillRes.AdjustedCommand;
+                overcapMult = Skill.OvercapVelocityMultiplier;
+                LastKickShankDeg = skillRes.ShankAngleDeg;
+                Skill.AddXp(28);
+                if (skillRes.WasShanked)
+                {
+                    Emit(SimEventType.KickShanked, null, _ball.Position, skillRes.ShankAngleDeg, ComboMultiplier, 0, command.KickId);
+                }
+            }
+
             SimVec3 origin = _ball.Position;
-            SimVec3 launchVel = BallPhysicsModel.ComputeLaunchVelocity(command, BallConfig) * 1.18f;
+            SimVec3 launchVel = BallPhysicsModel.ComputeLaunchVelocity(effectiveCmd, BallConfig) * (1.18f * overcapMult);
             launchVel = ActiveModifiers.OnLaunch(launchVel, isSkillCheckOrSkinTriggered: ActiveModifiers.ActiveModifiers.Count > 0);
-            SimVec3 spin = command.SpinVec * 9.5f;
+            SimVec3 spin = effectiveCmd.SpinVec * 9.5f;
             _ball = new BallState(origin, launchVel, spin, true, 0f, 0f);
             _activeKickId = command.KickId;
             KicksTaken += 1;
@@ -457,14 +509,17 @@ namespace BallKick.SimCore.Simulation
             }
             else if (pos.Y > Bounds.Max.Y - r)
             {
-                float impact = System.Math.Abs(vel.Y);
-                pos = new SimVec3(pos.X, Bounds.Max.Y - r, pos.Z);
-                vel = new SimVec3(vel.X, -impact * wallRestitution, vel.Z);
-                rebound = true;
-                if (emitEvents)
+                if (!IsOpenFenceArena)
                 {
-                    Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
-                    RecordSurfaceImpact(EnvironmentSurfaceKind.Ceiling, Bounds.WallMaterialId, new SimVec3(pos.X, Bounds.Max.Y, pos.Z), new SimVec3(0f, -1f, 0f), impact);
+                    float impact = System.Math.Abs(vel.Y);
+                    pos = new SimVec3(pos.X, Bounds.Max.Y - r, pos.Z);
+                    vel = new SimVec3(vel.X, -impact * wallRestitution, vel.Z);
+                    rebound = true;
+                    if (emitEvents)
+                    {
+                        Emit(SimEventType.WallBounce, null, pos, impact, ComboMultiplier, 0);
+                        RecordSurfaceImpact(EnvironmentSurfaceKind.Ceiling, Bounds.WallMaterialId, new SimVec3(pos.X, Bounds.Max.Y, pos.Z), new SimVec3(0f, -1f, 0f), impact);
+                    }
                 }
             }
 
@@ -508,6 +563,34 @@ namespace BallKick.SimCore.Simulation
             else if (pos.Z > Bounds.Max.Z - r)
             {
                 float impact = System.Math.Abs(vel.Z);
+                if (emitEvents && IsOpenFenceArena && pos.Y >= FenceTopHeightMeters && vel.Z > 0f)
+                {
+                    TriggerOutOfBounds("OVER THE FENCE! — I GOT IT!", pos, impact);
+                    return false;
+                }
+                if (emitEvents && HasBreakableWindow &&
+                    System.Math.Abs(pos.X) <= WindowHalfWidthMeters &&
+                    pos.Y >= WindowMinYMeters && pos.Y <= WindowMaxYMeters &&
+                    vel.Z > 0f)
+                {
+                    if (!WindowShattered && impact >= 4.5f)
+                    {
+                        WindowShattered = true;
+                        TotalCostCents += 45000;
+                        Skill.AddXp(80);
+                        Emit(SimEventType.WindowShattered, "lr_picture_window", pos, impact, ComboMultiplier, 45000, _activeKickId);
+                        if (impact >= 8.5f)
+                        {
+                            TriggerOutOfBounds("OUT THE WINDOW! — I GOT IT!", pos, impact);
+                            return false;
+                        }
+                    }
+                    else if (WindowShattered)
+                    {
+                        TriggerOutOfBounds("OUT THE WINDOW! — I GOT IT!", pos, impact);
+                        return false;
+                    }
+                }
                 pos = new SimVec3(pos.X, pos.Y, Bounds.Max.Z - r);
                 vel = new SimVec3(vel.X, vel.Y, -impact * wallRestitution);
                 rebound = true;
@@ -519,6 +602,16 @@ namespace BallKick.SimCore.Simulation
             }
 
             return rebound;
+        }
+
+        private void TriggerOutOfBounds(string reason, SimVec3 pos, float impactSpeed)
+        {
+            IsBallOutOfBounds = true;
+            OutOfBoundsReturnRemainingSec = OobReturnDurationSeconds;
+            OutOfBoundsReason = reason;
+            Skill.AddXp(65);
+            _ball = new BallState(pos, SimVec3.Zero, SimVec3.Zero, false, 0f, 0f);
+            Emit(SimEventType.BallOutOfBounds, null, pos, impactSpeed, ComboMultiplier, 0, _activeKickId);
         }
 
         private void StepInternal(float dt)
@@ -537,6 +630,19 @@ namespace BallKick.SimCore.Simulation
                     Emit(SimEventType.RunLost, null, _ball.Position, 0f, ComboMultiplier, 0);
                     return;
                 }
+            }
+
+            if (IsBallOutOfBounds)
+            {
+                OutOfBoundsReturnRemainingSec = System.Math.Max(0f, OutOfBoundsReturnRemainingSec - dt);
+                if (OutOfBoundsReturnRemainingSec <= 0f)
+                {
+                    IsBallOutOfBounds = false;
+                    OutOfBoundsReason = string.Empty;
+                    RecallBall();
+                    Emit(SimEventType.BallReturnedFromOob, null, TeePosition, 0f, ComboMultiplier, 0);
+                }
+                return;
             }
 
             if (!_ball.IsInFlight)
@@ -593,7 +699,8 @@ namespace BallKick.SimCore.Simulation
                 SimVec3 delta = pos - closest;
                 float sqrDist = delta.SqrMagnitude;
 
-                if (sqrDist > r * r) continue;
+                float effRadius = EnforceSkillProgression ? r * (Skill.HitboxScalePct / 100f) : r;
+                if (sqrDist > effRadius * effRadius) continue;
 
                 SimVec3 normal = sqrDist > 1e-6f ? delta / (float)System.Math.Sqrt(sqrDist) : ComputeFallbackNormal(pos, prop.Center);
                 float impactSpeed = System.Math.Max(0f, -SimVec3.Dot(vel, normal));
@@ -652,7 +759,7 @@ namespace BallKick.SimCore.Simulation
 
             // Out-of-bounds or rest-timeout safeguard prevents deadlocks.
             bool outOfBounds =
-                pos.Y < Bounds.Min.Y - 2f || pos.Y > Bounds.Max.Y + 4f ||
+                pos.Y < Bounds.Min.Y - 2f || pos.Y > Bounds.Max.Y + (IsOpenFenceArena ? 12f : 4f) ||
                 pos.X < Bounds.Min.X - 2f || pos.X > Bounds.Max.X + 2f ||
                 pos.Z < Bounds.Min.Z - 2f || pos.Z > Bounds.Max.Z + 2f;
 
@@ -683,6 +790,7 @@ namespace BallKick.SimCore.Simulation
 
             int costDelta = prop.ReplacementCostCents * ComboMultiplier;
             TotalCostCents += costDelta;
+            if (EnforceSkillProgression) Skill.AddXp(35);
             Emit(SimEventType.PropShattered, prop.PropId, prop.Center, impactSpeed, ComboMultiplier, costDelta, _activeKickId);
 
             if (!IsEndlessMode && RunState == RunState.Running && GetShatteredCount() >= _breakableTotal)

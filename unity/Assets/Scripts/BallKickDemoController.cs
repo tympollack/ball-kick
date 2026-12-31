@@ -73,9 +73,12 @@ namespace BallKick.Game
         public SharedRoomSessionController SharedSession { get; private set; }
         public DailyEventHighlightsService DailyHighlights { get; private set; }
         public AuthorityTierGagSystem TierGags { get; private set; }
+        public KickerSkillProgression PlayerSkill { get; private set; } = new KickerSkillProgression();
         public bool UsingRealtimeTransport { get; private set; }
         public bool IsDevOverlayOpen { get; set; }
         private bool _showHighlightsPanel;
+        private GameObject _backWindowGlassGo;
+        private GameObject _backWindowOpenGo;
         private int _runDailyBucketKey;
         private bool _runWasEverTuningDirty;
         public float DamageScale { get; set; } = 1.0f;
@@ -1153,6 +1156,15 @@ namespace BallKick.Game
             float duration = mode == TrialMode.MaxDamageIn60s ? 60f : CurrentRoom.RoundDurationSeconds;
             World = new SimulationWorld(CurrentRoom.Seed, CurrentRoom.Bounds, CurrentRoom.TeePosition, CurrentRoom.Props, duration);
             World.IsEndlessMode = CurrentPlayMode == GamePlayMode.OpenPlay;
+            World.EnforceSkillProgression = true;
+            // Sync persistent character skill progression across room switches.
+            if (PlayerSkill == null) PlayerSkill = new KickerSkillProgression();
+            if (PlayerSkill.Level > 1) World.Skill.SetLevelDirect(PlayerSkill.Level);
+            if (PlayerSkill.TotalXp > World.Skill.TotalXp) World.Skill.AddXp(PlayerSkill.TotalXp - World.Skill.TotalXp);
+            PlayerSkill = World.Skill;
+            World.IsOpenFenceArena = CurrentRoom.Theme == "backyard";
+            World.FenceTopHeightMeters = 2.20f;
+            World.HasBreakableWindow = CurrentRoom.Theme == "living_room";
             if (Player == null)
             {
                 Player = new PlayerMover(Config != null ? Config.PlayerMove : PlayerMoveConfig.Default, CurrentRoom.TeePosition);
@@ -1182,6 +1194,8 @@ namespace BallKick.Game
             DisposeRoomMaterials();
             _propObjects.Clear();
             _birdVisuals.Clear();
+            _backWindowGlassGo = null;
+            _backWindowOpenGo = null;
             _roomContainer = new GameObject($"Room_{CurrentRoom.RoomId}");
             _roomContainer.transform.SetParent(_worldRoot, false);
 
@@ -1370,12 +1384,12 @@ namespace BallKick.Game
                 var postMat = MakeLitMat("FencePost", Palette.TrimWalnut, smoothness: 0.18f, roomScoped: true);
 
                 CreateBox("Lawn", p, new Vector3(cx, -0.05f, cz), new Vector3(w + 0.6f, 0.1f, d + 0.6f), turfMat, shadow: false);
-                CreateBox("BackFence", p, new Vector3(cx, 1.3f, max.Z + 0.08f), new Vector3(w + 0.4f, 2.6f, 0.16f), fenceMat);
+                CreateBox("BackFence", p, new Vector3(cx, 1.1f, max.Z + 0.08f), new Vector3(w + 0.4f, 2.2f, 0.16f), fenceMat);
                 CreateBox("LeftFence", p, new Vector3(min.X - 0.08f, 1.3f, cz), new Vector3(0.16f, 2.6f, d + 0.4f), fenceMat);
                 CreateBox("RightFence", p, new Vector3(max.X + 0.08f, 1.3f, cz), new Vector3(0.16f, 2.6f, d + 0.4f), fenceMat);
                 for (int i = -1; i <= 1; i++)
                 {
-                    CreateBox($"FencePost_{i}", p, new Vector3(cx + i * 2.6f, 1.35f, max.Z - 0.02f), new Vector3(0.18f, 2.7f, 0.18f), postMat);
+                    CreateBox($"FencePost_{i}", p, new Vector3(cx + i * 2.6f, 1.15f, max.Z - 0.02f), new Vector3(0.18f, 2.3f, 0.18f), postMat);
                 }
             }
             else if (room.Theme == "garage")
@@ -1412,6 +1426,16 @@ namespace BallKick.Game
                 CreateBox("TrimRight", p, new Vector3(max.X - 0.02f, 0.1f, cz), new Vector3(0.06f, 0.2f, d), trimMat);
                 CreateBox("WindowFrame", p, new Vector3(max.X - 0.02f, 1.85f, 3.6f), new Vector3(0.08f, 1.5f, 2.2f), trimMat);
                 CreateBox("WindowGlass", p, new Vector3(max.X - 0.045f, 1.85f, 3.6f), new Vector3(0.04f, 1.32f, 2.0f), windowMat, shadow: false);
+                // Breakable back-wall picture window (matching SimulationWorld WindowHalfWidth=2.15, Y=1.45..3.25).
+                var openExtMat = MakeUnlitMat("BackWindowOpen", new Color(0.10f, 0.18f, 0.28f), roomScoped: true);
+                var backGlassMat = MakeLitMat("BackWindowGlass", new Color(0.62f, 0.88f, 1.0f, 0.55f), smoothness: 0.9f, transparent: true, roomScoped: true);
+                CreateBox("BackWindowFrameTop", p, new Vector3(0f, 3.25f, max.Z - 0.02f), new Vector3(4.5f, 0.12f, 0.12f), trimMat);
+                CreateBox("BackWindowFrameBot", p, new Vector3(0f, 1.45f, max.Z - 0.02f), new Vector3(4.5f, 0.12f, 0.12f), trimMat);
+                CreateBox("BackWindowFrameL", p, new Vector3(-2.18f, 2.35f, max.Z - 0.02f), new Vector3(0.12f, 1.9f, 0.12f), trimMat);
+                CreateBox("BackWindowFrameR", p, new Vector3(2.18f, 2.35f, max.Z - 0.02f), new Vector3(0.12f, 1.9f, 0.12f), trimMat);
+                _backWindowGlassGo = CreateBox("BackWindowGlass", p, new Vector3(0f, 2.35f, max.Z - 0.03f), new Vector3(4.24f, 1.72f, 0.04f), backGlassMat, shadow: false);
+                _backWindowOpenGo = CreateBox("BackWindowOpen", p, new Vector3(0f, 2.35f, max.Z - 0.01f), new Vector3(4.24f, 1.72f, 0.03f), openExtMat, shadow: false);
+                _backWindowOpenGo.SetActive(false);
                 CreateBox("TvCredenza", p, new Vector3(0.1f, 0.3f, 6.2f), new Vector3(2.45f, 0.6f, 0.55f), trimMat);
                 CreateBox("VasePedestal", p, new Vector3(-1.35f, 0.3f, 5.45f), new Vector3(0.72f, 0.6f, 0.72f), trimMat);
                 CreateBox("GlobeShelf", p, new Vector3(1.65f, 0.33f, 5.6f), new Vector3(0.68f, 0.66f, 0.68f), trimMat);
@@ -1773,10 +1797,11 @@ namespace BallKick.Game
                     }
                     if (World.Ball.IsInFlight && (Authority.State == AuthorityState.Warn || Authority.State == AuthorityState.Chase))
                     {
+                        float hitScale = World.EnforceSkillProgression ? (World.Skill.HitboxScalePct / 100f) : 1.0f;
                         float dist = SimVec3.Distance(
                             new SimVec3(World.Ball.Position.X, 0f, World.Ball.Position.Z),
                             new SimVec3(Authority.Position.X, 0f, Authority.Position.Z));
-                        if (dist <= 0.85f && World.Ball.Position.Y <= 1.35f)
+                        if (dist <= 0.85f * hitScale && World.Ball.Position.Y <= 1.35f * Mathf.Max(1.0f, hitScale))
                         {
                             string bType = ActiveModifierPreset == "armored" ? "heavy" : (ActiveModifierPreset == "explosive" ? "explosive" : "soccer");
                             bool knocked = Authority.TryHitKnees(bType, kickerPlayerId: "local_player");
@@ -2468,6 +2493,23 @@ namespace BallKick.Game
                         RecordAchievementMetric("runDamageUsd", Mathf.RoundToInt(Ledger != null ? Ledger.TotalDamageUsd : 0f), isCumulativeDelta: false);
                         RecordAchievementMetric("comboMultiplier", Mathf.RoundToInt(World != null ? World.ComboMultiplier : 1f), isCumulativeDelta: false);
                         break;
+                    case SimEventType.KickShanked:
+                        ShowToast($"SHANK! ({ev.ImpactSpeedMps:+0.0;-0.0}° wobble — build leg skill!)");
+                        break;
+                    case SimEventType.WindowShattered:
+                        if (_backWindowGlassGo != null) _backWindowGlassGo.SetActive(false);
+                        if (_backWindowOpenGo != null) _backWindowOpenGo.SetActive(true);
+                        SpawnShatterBurst(ToUnity(ev.Position), Palette.GlassTint, 0, 18);
+                        _shakeTrauma = ReduceMotion ? 0f : Mathf.Min(1f, _shakeTrauma + 0.65f);
+                        ShowToast("WINDOW SHATTERED! +$450");
+                        break;
+                    case SimEventType.BallOutOfBounds:
+                        SpawnShatterBurst(ToUnity(ev.Position), Palette.HudAccentGold, 0, 8);
+                        ShowToast(World.OutOfBoundsReason);
+                        break;
+                    case SimEventType.BallReturnedFromOob:
+                        ShowToast(CurrentRoom != null && CurrentRoom.Theme == "backyard" ? "BACK FROM THE YARD! (+65 XP)" : "FOUND IT IN THE BUSHES! (+65 XP)");
+                        break;
                     case SimEventType.RunWon:
                         if (CurrentPlayMode == GamePlayMode.DailyEvent)
                         {
@@ -2633,7 +2675,10 @@ namespace BallKick.Game
         private void SyncVisualsFromWorld()
         {
             var snap = World.CaptureSnapshot();
+            _ballVisual.gameObject.SetActive(!World.IsBallOutOfBounds);
             _ballVisual.localPosition = ToUnity(snap.Ball.Position);
+            if (_backWindowGlassGo != null) _backWindowGlassGo.SetActive(!World.WindowShattered);
+            if (_backWindowOpenGo != null) _backWindowOpenGo.SetActive(World.WindowShattered);
 
             if (snap.Ball.IsInFlight)
             {
@@ -3111,6 +3156,28 @@ namespace BallKick.Game
                 }
             }
 
+            // Out-of-bounds 10-second "I GOT IT!" return countdown banner.
+            if (CurrentScreen == AppScreen.Playing && World != null && World.IsBallOutOfBounds)
+            {
+                float ow = 440f;
+                float ox = (vw - ow) * 0.5f;
+                float oy = vh * 0.24f;
+                DrawRect(new Rect(ox - 3, oy - 3, ow + 6, 62), Palette.HudAccentGold);
+                DrawRect(new Rect(ox, oy, ow, 56), new Color(0.09f, 0.08f, 0.06f, 0.96f));
+                _bannerTitleStyle.normal.textColor = Palette.HudAccentGold;
+                GUI.Label(new Rect(ox, oy + 4, ow, 28), World.OutOfBoundsReason, _headerStyle);
+                GUI.Label(new Rect(ox, oy + 30, ow, 20), $"Returning to tee in {Mathf.CeilToInt(World.OutOfBoundsReturnRemainingSec)}s...", _smallStyle);
+            }
+
+            // Compact skill progression strip (bottom-left above hints).
+            if (CurrentScreen == AppScreen.Playing && World != null && World.EnforceSkillProgression)
+            {
+                var sk = World.Skill;
+                float py = TouchControlsVisible ? 216f : (vh - 64f);
+                DrawRect(new Rect(16, py, 340, 26), new Color(0.08f, 0.08f, 0.10f, 0.90f));
+                GUI.Label(new Rect(24, py + 4, 324, 18), $"[{sk.RankCode}] Lv {sk.Level} {sk.Title} • Pwr {sk.MaxPowerPct}% • Acc {sk.AccuracyPct}% • Box {sk.HitboxScalePct}%", _receiptStyle);
+            }
+
             // Cover cool-off & active authority tier gag indicators.
             if (CurrentScreen == AppScreen.Playing && Authority != null && Authority.IsHiddenBehindCover && Authority.HeatPct > 0)
             {
@@ -3133,7 +3200,7 @@ namespace BallKick.Game
             if (IsDevOverlayOpen && TriggerBus != null && WindowController != null && SharedStructure != null)
             {
                 float dw = 320f;
-                float dh = 368f;
+                float dh = 424f;
                 float dx = vw - dw - 16f;
                 float dy = 166f;
                 DrawRect(new Rect(dx - 2, dy - 2, dw + 4, dh + 4), Palette.HudAccentGold);
@@ -3154,17 +3221,22 @@ namespace BallKick.Game
                 UiButton(new Rect(dx + 162, dy + 190, 148, 24), ChaosEnabled ? "Chaos: ON" : "Chaos: OFF", _buttonStyle, () => TriggerBus.Fire(RoomTriggerCommand.ToggleChaosMode));
                 UiButton(new Rect(dx + 10, dy + 218, 146, 24), "+ Spawn Peer Bot", _buttonStyle, SpawnPeerBot);
                 UiButton(new Rect(dx + 162, dy + 218, 148, 24), "Clear Peers", _buttonStyle, ClearPeerBots);
+                UiButton(new Rect(dx + 10, dy + 246, 72, 22), "Lv 1", _buttonStyle, () => { World.Skill.SetLevelDirect(1); Config?.MarkTuningDirty(); });
+                UiButton(new Rect(dx + 86, dy + 246, 72, 22), "+250 XP", _buttonStyle, () => { World.Skill.AddXp(250); Config?.MarkTuningDirty(); });
+                UiButton(new Rect(dx + 162, dy + 246, 72, 22), "Lv 10", _buttonStyle, () => { World.Skill.SetLevelDirect(10); Config?.MarkTuningDirty(); });
+                UiButton(new Rect(dx + 238, dy + 246, 72, 22), "S-Rank", _buttonStyle, () => { World.Skill.SetLevelDirect(25); Config?.MarkTuningDirty(); });
                 if (SharedSession != null && Presence != null)
                 {
                     string modeLbl = UsingRealtimeTransport ? "REALTIME" : "LOOPBACK";
-                    GUI.Label(new Rect(dx + 10, dy + 248, dw - 20, 18), $"Peers: {SharedSession.RemotePeers.Count} ({Presence.LiveCount} live) [{modeLbl}]", _receiptStyle);
+                    GUI.Label(new Rect(dx + 10, dy + 276, dw - 20, 18), $"Peers: {SharedSession.RemotePeers.Count} ({Presence.LiveCount} live) [{modeLbl}]", _receiptStyle);
                 }
                 if (Achievements != null)
                 {
-                    GUI.Label(new Rect(dx + 10, dy + 268, dw - 20, 18), $"Achievements: {Achievements.UnlockedIds.Count}/{Achievements.Definitions.Count} ({Achievements.TotalPoints} pts • Q:{Achievements.PendingSyncCount})", _receiptStyle);
+                    GUI.Label(new Rect(dx + 10, dy + 296, dw - 20, 18), $"Achievements: {Achievements.UnlockedIds.Count}/{Achievements.Definitions.Count} ({Achievements.TotalPoints} pts • Q:{Achievements.PendingSyncCount})", _receiptStyle);
                 }
-                GUI.Label(new Rect(dx + 10, dy + 292, dw - 20, 18), $"Triggers fired: {TriggerBus.Log.Count} • Dirty: {(Config != null && Config.IsTuningDirty)}", _receiptStyle);
-                if (GUI.Button(new Rect(dx + 10, dy + 322, dw - 20, 26), "Close Overlay (` / F1)", _buttonStyle)) IsDevOverlayOpen = false;
+                GUI.Label(new Rect(dx + 10, dy + 320, dw - 20, 18), $"Skill: [{World.Skill.RankCode}] Lv {World.Skill.Level} ({World.Skill.TotalXp} XP) • Pwr {World.Skill.MaxPowerPct}%", _receiptStyle);
+                GUI.Label(new Rect(dx + 10, dy + 340, dw - 20, 18), $"Triggers fired: {TriggerBus.Log.Count} • Dirty: {(Config != null && Config.IsTuningDirty)}", _receiptStyle);
+                UiButton(new Rect(dx + 10, dy + 378, dw - 20, 26), "Close Overlay (` / F1)", _buttonStyle, () => IsDevOverlayOpen = false);
             }
 
             // Achievement unlocked banner (server-verified @digitalcanopy/achievements catalog).
