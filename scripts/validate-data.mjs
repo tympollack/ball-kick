@@ -28,6 +28,48 @@ function collectFloatViolations(value, path, violations) {
   }
 }
 
+const ALLOWED_RELEASE_PAYLOADS = new Set(['none', 'ballistic_drive', 'armored_heavy', 'explosive_release']);
+
+export function validateKickChargeSchema(cfg, fileName = 'kick_charge_and_skill_check.json') {
+  const errors = [];
+  if (!cfg || typeof cfg !== 'object') return [`${fileName}: root must be an object`];
+  const sc = cfg.stationaryCharge;
+  if (!sc) {
+    errors.push(`${fileName}: missing stationaryCharge`);
+  } else {
+    if (sc.minPowerPct > sc.maxPowerPct) errors.push(`${fileName}: minPowerPct > maxPowerPct`);
+    if (sc.quickTapMaxMs < 0 || sc.fullChargeMs < 1) errors.push(`${fileName}: invalid stationary charge durations`);
+  }
+  const gate = cfg.liveBallGate;
+  if (!gate) {
+    errors.push(`${fileName}: missing liveBallGate`);
+  } else if (gate.minAirHeightCm < 0 || gate.minGroundSpeedCmPerSec < 0 || gate.recentBounceWindowMs < 0) {
+    errors.push(`${fileName}: negative liveBallGate thresholds`);
+  }
+  const sk = cfg.skillCheck;
+  if (!sk || !Array.isArray(sk.tiers) || sk.tiers.length === 0) {
+    errors.push(`${fileName}: skillCheck.tiers must be a non-empty array`);
+  } else {
+    let prevTier = 0;
+    for (const tier of sk.tiers) {
+      if (tier.tierId <= prevTier) {
+        errors.push(`${fileName}: tierId ${tier.tierId} must be strictly ascending`);
+      }
+      prevTier = tier.tierId;
+      if (!(tier.sweetSpotStartPct >= 0 && tier.sweetSpotStartPct < tier.sweetSpotEndPct && tier.sweetSpotEndPct <= 100)) {
+        errors.push(`${fileName}: tier ${tier.tierId} has invalid sweetSpot bounds (${tier.sweetSpotStartPct}..${tier.sweetSpotEndPct})`);
+      }
+      if (tier.ringCycleMs <= 0 || tier.hitstopTicks < 0 || tier.damageMultiplierInt < 1 || tier.heatSpikeInt < 0) {
+        errors.push(`${fileName}: tier ${tier.tierId} has invalid numeric bounds`);
+      }
+      if (!ALLOWED_RELEASE_PAYLOADS.has(tier.releasePayload)) {
+        errors.push(`${fileName}: tier ${tier.tierId} has unknown releasePayload "${tier.releasePayload}"`);
+      }
+    }
+  }
+  return errors;
+}
+
 export function validateIntegerConfigObject(data, fileName) {
   const violations = [];
   collectFloatViolations(data, fileName, violations);
@@ -59,6 +101,9 @@ export function validateDataDirectory(dataDir) {
       }
     }
     errors.push(...validateIntegerConfigObject(parsed, fileName));
+    if (fileName === 'kick_charge_and_skill_check.json') {
+      errors.push(...validateKickChargeSchema(parsed, fileName));
+    }
   }
 
   return errors;

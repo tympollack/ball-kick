@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { validateDataDirectory, validateIntegerConfigObject } from '../validate-data.mjs';
+import { validateDataDirectory, validateIntegerConfigObject, validateKickChargeSchema } from '../validate-data.mjs';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const DATA_DIR = resolve(__dirname, '../../data');
@@ -20,4 +20,21 @@ test('validate-data rejects injected decimal values', () => {
   assert.equal(violations.length, 2);
   assert.match(violations[0], /wallRestitutionPct/);
   assert.match(violations[1], /camFovDeg/);
+});
+
+test('validateKickChargeSchema rejects inverted power, sweet spots, non-ascending tiers, and unknown payload', () => {
+  const errors = validateKickChargeSchema({
+    stationaryCharge: { quickTapMaxMs: 100, minPowerPct: 80, maxPowerPct: 50, fullChargeMs: 900 },
+    liveBallGate: { minAirHeightCm: 20, minGroundSpeedCmPerSec: 100, recentBounceWindowMs: 400 },
+    skillCheck: {
+      tiers: [
+        { tierId: 2, ringCycleMs: 800, sweetSpotStartPct: 90, sweetSpotEndPct: 60, hitstopTicks: 3, damageMultiplierInt: 1, heatSpikeInt: 5, releasePayload: 'invalid_payload' },
+        { tierId: 1, ringCycleMs: 800, sweetSpotStartPct: 60, sweetSpotEndPct: 90, hitstopTicks: 3, damageMultiplierInt: 1, heatSpikeInt: 5, releasePayload: 'none' },
+      ],
+    },
+  });
+  assert.ok(errors.some((e) => e.includes('minPowerPct')));
+  assert.ok(errors.some((e) => e.includes('sweetSpot')));
+  assert.ok(errors.some((e) => e.includes('ascending')));
+  assert.ok(errors.some((e) => e.includes('invalid_payload')));
 });
