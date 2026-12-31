@@ -28,6 +28,13 @@ flowchart LR
 - **Hub SSO & PKCE:** Players sign in through SunShade Hub (`hub-stag.sunshade.icu` for staging and local tests, `hub.sunshade.icu` for production) using the `ballkick://auth?code=<one_time_code>` PKCE deep-link flow.
 - **Offline Mock Mode:** When `BALLKICK_MOCK_MODE=true`, repository routers bind strictly to in-memory providers loaded from `fixtures/mock/*.json` with zero network calls.
 
+## Daily Events & Shared Event Room
+
+- **No Ranked Ladder:** *Ball-Kick* is built for casual chaos and big shared scenes—there are no ranked ladders, ranked normalization toggles, or per-account ranked entry caps. Wild ball skins, Magic 8-Ball quirks, and bank chains stay active during Daily Events (calm Backyard Toy Mode gates chaos separately via `chaosEnabled`).
+- **One Shared Multiplayer Room:** Everyone currently logged in joins the single active shared room per daily event window rather than splitting across `minPlayers`/`maxPlayers` room tiers. Scenes (`den`, `yard`, `culdesac`, `park`, `plaza`) act strictly as rotating or selectable event stages/seeds.
+- **Crowd Readability Levers:** `maxVisibleBalls` and flexible scene HP scaling keep sudden crowds readable without props vaporizing instantly.
+- **Dev-Tuning Guard (`isTuningDirty`):** Keeps accidental `DevOverlay` slider tweaks from polluting a shared Daily Event room or emitting bogus event receipts by switching the run badge from `Daily Event` to `Sandbox / Tuned`.
+
 ## `@digitalcanopy/*` Companion-Web Bridge
 
 Unity communicates with the TypeScript monorepo packages through versioned JSON/HTTPS contracts:
@@ -35,7 +42,7 @@ Unity communicates with the TypeScript monorepo packages through versioned JSON/
 - **`@digitalcanopy/assets`:** Defines R2 CDN manifests so raw 3D models, audio, and textures never bloat git.
 - **`@digitalcanopy/achievements`:** Shares unlock IDs and attestation schemas with SunShade Hub.
 - **`@digitalcanopy/dramacast` & `@digitalcanopy/reels-engine`:** Consume chain telemetry traces to render highlight reels and live audience events.
-- **`@digitalcanopy/ui`:** Powers companion web views (daily boards, prestige edition auctions).
+- **`@digitalcanopy/ui`:** Powers companion web views (daily events, prestige edition auctions).
 
 ## Asset & Binary Policy
 

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": "1.0.0",
+  "fullPowerDragViewportHeightPct": 28,
+  "dragDeadzoneViewportHeightPct": 3,
+  "dragPolarityInverted": 1,
+  "minLoftPct": 14,
+  "maxChargeLoftBonusPct": 24,
+  "maxLateralAimPct": 85
+}

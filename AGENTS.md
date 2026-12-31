@@ -14,6 +14,7 @@ You are working in `ball-kick`, a single-verb physics destruction game built wit
 8. **Git & DCO Hygiene:** Branch off `staging` as `feat/<REF-ID>` or `fix/<REF-ID>`. Always commit with `git commit -s` and tag commits with `[<TASK-REF-ID>]`. Never push directly to `main` or `staging`.
 9. **Package Naming:** Use the `@digitalcanopy/` prefix for all SunShade ecosystem packages.
 10. **Founder-Only Off-Limits Paths:** Do not edit `.github/workflows/**`, `unity/Assets/Plugins/**`, `unity/Assets/Scenes/**`, `unity/ProjectSettings/**`, auth/PKCE handlers, or live Supabase clients without explicit founder instruction.
+11. **Casual Daily Events & Single Shared Event Room:** Never add ranked ladders, ranked normalization toggles, `oneRankedEntryPerAccountPerDailyBucket` caps, or `minPlayers`/`maxPlayers` room tier splitting. Wild ball skins and quirks stay active in Daily Events (calm Backyard Toy Mode gates chaos via `chaosEnabled`). All currently logged-in multiplayer players share one active room per daily event window; treat scenes (den, yard, cul-de-sac, park, plaza) as rotating/selectable stages and seeds, using `maxVisibleBalls` and flexible scene HP scaling for crowd readability. Keep `isTuningDirty` strictly as a dev-tuning guard (`Daily Event` vs. `Sandbox / Tuned`).
 
 ## Common Commands
 

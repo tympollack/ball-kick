@@ -35,7 +35,7 @@ Set `BALLKICK_MOCK_MODE=false` and supply staging `SUPABASE_URL`, `SUPABASE_ANON
 - `@digitalcanopy/achievements` — Shared milestone IDs and reward schemas.
 - `@digitalcanopy/dramacast` — Cartridge manifests and audience chaos drop events.
 - `@digitalcanopy/reels-engine` — Highlight replay hooks from 15-second explosive kick chains.
-- `@digitalcanopy/ui` — Shared components for companion web routes (leaderboards, auctions).
+- `@digitalcanopy/ui` — Shared components for companion web routes (daily events, auctions).
 - `@digitalcanopy/analytics` & `@digitalcanopy/health` — Telemetry and release health endpoints.
 
 ## Documentation Portal
