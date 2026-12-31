@@ -14,8 +14,10 @@ using BallKick.SimCore.Math;
 using BallKick.SimCore.Modifiers;
 using BallKick.SimCore.Movement;
 using BallKick.SimCore.Progression;
+using BallKick.SimCore.Random;
 using BallKick.SimCore.Scoring;
 using BallKick.SimCore.Simulation;
+using BallKick.SimCore.Skins;
 using BallKick.SimCore.Trials;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -53,6 +55,12 @@ namespace BallKick.Game
         public GamePlayMode CurrentPlayMode { get; private set; } = GamePlayMode.DailyEvent;
         public int ActiveDailyBucketKey { get; private set; }
         public string ActiveModifierPreset { get; private set; } = "plain";
+        public bool MagicEightBallEquipped { get; private set; }
+        public MagicEightBallConfig EightBallConfig { get; private set; }
+        public ShellWearTracker EightBallWear { get; private set; }
+        public EightBallFortuneResolver EightBallFortunes { get; private set; }
+        public GhostModifierState GhostMod { get; private set; }
+        public SkinTelemetryRingBuffer SkinTelemetry { get; private set; }
         public float DamageScale { get; set; } = 1.0f;
         public int CurrentRoomIndex { get; private set; }
         public bool ReduceMotion { get; set; }
@@ -105,6 +113,9 @@ namespace BallKick.Game
         private string _activeSmackBanner = string.Empty;
         private float _smackBannerTimer;
         private int _smackBannerScalePct = 100;
+        private string _fortunePopupText = string.Empty;
+        private float _fortunePopupTimer;
+        private bool _isCriticalFailBanner;
         private float _lastUiScale = 1f;
 
         private Material _arcDotActiveMat;
@@ -221,6 +232,11 @@ namespace BallKick.Game
             _dragAim = new NormalizedDragAimBuilder(Config.DragAim);
             StationaryCharge = new StationaryChargeController(StationaryChargeConfig.Default);
             SkillCheck = new LiveBallSkillCheckStateMachine(SkillCheckConfig.Default);
+            EightBallConfig = new MagicEightBallConfig();
+            EightBallWear = new ShellWearTracker(EightBallConfig);
+            EightBallFortunes = new EightBallFortuneResolver(EightBallConfig);
+            GhostMod = new GhostModifierState();
+            SkinTelemetry = new SkinTelemetryRingBuffer();
             _followCam = new OverShoulderFollowCamera();
             _rooms = RoomCatalog.GetVerticalSliceRooms();
             Solver = new DestructionSolver(maxActiveDebris: ShardPoolSize);
@@ -1041,6 +1057,17 @@ namespace BallKick.Game
             if (!_mockModeEnabled || World == null) return;
             if (_toastTimer > 0f) _toastTimer -= Time.unscaledDeltaTime;
             if (_smackBannerTimer > 0f) _smackBannerTimer -= Time.unscaledDeltaTime;
+            if (_fortunePopupTimer > 0f) _fortunePopupTimer -= Time.unscaledDeltaTime;
+            if (EightBallFortunes != null) EightBallFortunes.AdvanceMs(Mathf.RoundToInt(Time.deltaTime * 1000f));
+            if (GhostMod != null && GhostMod.IsActive)
+            {
+                GhostMod.AdvanceMs(Mathf.RoundToInt(Time.deltaTime * 1000f), out bool ghostExpired);
+                if (ghostExpired)
+                {
+                    SkinTelemetry?.Record(SkinTelemetryEventKind.V2GhostExpired, EightBallConfig.SkinId, 0);
+                    ShowToast("Ghost modifier expired");
+                }
+            }
 
             HandleGlobalHotkeys();
             if (CurrentScreen == AppScreen.Playing)
@@ -1410,8 +1437,62 @@ namespace BallKick.Game
             IsCharging = _pointerCharging || _keyboardCharging;
         }
 
+        public void ToggleMagicEightBall(bool enabled)
+        {
+            MagicEightBallEquipped = enabled;
+            EightBallWear?.Reset();
+            EightBallFortunes?.Reset();
+            ApplyBallShellVisual();
+            ShowToast(enabled ? "Magic 8-Ball Equipped!" : "Classic Kickball Equipped!");
+        }
+
+        private void ApplyBallShellVisual()
+        {
+            if (_ballVisual == null) return;
+            var rend = _ballVisual.GetComponent<Renderer>();
+            if (rend != null && rend.sharedMaterial != null)
+            {
+                Color body = (MagicEightBallEquipped && EightBallWear != null && !EightBallWear.BurstFired)
+                    ? new Color(0.08f, 0.08f, 0.12f, 1f)
+                    : Palette.KickballCoral;
+                if (rend.sharedMaterial.HasProperty("_BaseColor")) rend.sharedMaterial.SetColor("_BaseColor", body);
+                if (rend.sharedMaterial.HasProperty("_Color")) rend.sharedMaterial.SetColor("_Color", body);
+            }
+            if (_ballRimMat != null && MagicEightBallEquipped && EightBallWear != null && !EightBallWear.BurstFired)
+            {
+                Color sheen = EightBallWear.Stage == ShellWearStage.SeepingGoo ? new Color(0.35f, 0.25f, 0.85f, 1f)
+                    : (EightBallWear.Stage == ShellWearStage.HairlineCracks ? new Color(0.55f, 0.65f, 0.95f, 1f) : new Color(0.28f, 0.42f, 0.92f, 1f));
+                if (_ballRimMat.HasProperty("_BaseColor")) _ballRimMat.SetColor("_BaseColor", sheen);
+                if (_ballRimMat.HasProperty("_Color")) _ballRimMat.SetColor("_Color", sheen);
+            }
+        }
+
+        private void HandleEightBallBurst()
+        {
+            if (EightBallConfig == null || EightBallWear == null) return;
+            var rep = ShellReplacementSpawner.SpawnReplacement(EightBallConfig, EightBallFortunes != null ? EightBallFortunes.LastRolledFortuneId : string.Empty, GhostMod);
+            SkinTelemetry?.Record(SkinTelemetryEventKind.ShellBurst, EightBallConfig.SkinId, rep.GhostActive ? 2 : 1);
+            SpawnShatterBurst(ToUnity(World.Ball.Position), new Color(0.18f, 0.16f, 0.45f), 0, 16);
+            ApplyBallShellVisual();
+            ShowToast(rep.GhostActive ? "8-BALL BURST! V2 Ghost Soccer!" : "8-BALL BURST! Swapped to Soccer!");
+        }
+
         private void ApplySkillCheckOutcome(KickReleaseOutcome outcome)
         {
+            if (MagicEightBallEquipped && EightBallWear != null && !EightBallWear.BurstFired && outcome.TierId > 0)
+            {
+                var crit = CriticalFailQuirkResolver.Evaluate(EightBallConfig.SkillKickFakeout, isLiveBallSkillKick: true, ChaosEnabled, World.Rng);
+                if (crit.Triggered)
+                {
+                    World.Hitstop.Trigger(0, crit.BallHitstopTicks);
+                    _fortunePopupText = crit.HeadlineText;
+                    _fortunePopupTimer = crit.CinematicDurationMs / 1000f;
+                    _isCriticalFailBanner = true;
+                    SkinTelemetry?.Record(SkinTelemetryEventKind.CriticalFailQuirk, EightBallConfig.SkinId, 0);
+                    ShowToast(crit.HeadlineText);
+                    return; // zero multiplier, zero chaos payload, zero do-over!
+                }
+            }
             if (outcome.TierId > 0)
             {
                 World.Hitstop.Trigger(0, outcome.HitstopTicks);
@@ -1534,6 +1615,31 @@ namespace BallKick.Game
                     case SimEventType.WallBounce:
                     case SimEventType.PropBounced:
                         _shakeTrauma = ReduceMotion ? 0f : Mathf.Max(_shakeTrauma, Mathf.Clamp01(ev.ImpactSpeedMps / 22f) * 0.35f);
+                        if (MagicEightBallEquipped && EightBallWear != null && !EightBallWear.BurstFired)
+                        {
+                            bool isConcrete = CurrentRoom != null && (CurrentRoom.Theme == "garage");
+                            EightBallWear.ApplyHit(isConcrete, isSkillKick: false, ChaosEnabled, out bool stageChanged, out bool burst);
+                            if (stageChanged)
+                            {
+                                SkinTelemetry?.Record(SkinTelemetryEventKind.ShellStageChanged, EightBallConfig.SkinId, (int)EightBallWear.Stage);
+                                ApplyBallShellVisual();
+                            }
+                            if (burst) HandleEightBallBurst();
+                            else if (EightBallFortunes != null && EightBallFortunes.TryRoll(World.Rng, ChaosEnabled, out var fort))
+                            {
+                                _fortunePopupText = fort.TriangleText;
+                                _fortunePopupTimer = 1.6f;
+                                _isCriticalFailBanner = false;
+                                SkinTelemetry?.Record(SkinTelemetryEventKind.FortuneRolled, EightBallConfig.SkinId, fort.MagnitudeInt);
+                            }
+                        }
+                        else if (GhostMod != null && GhostMod.TryConsumeFirstBounceEcho(out string echoId))
+                        {
+                            _fortunePopupText = $"ECHO: {echoId.ToUpperInvariant()}";
+                            _fortunePopupTimer = 1.4f;
+                            _isCriticalFailBanner = false;
+                            SkinTelemetry?.Record(SkinTelemetryEventKind.V2GhostEcho, EightBallConfig.SkinId, 1);
+                        }
                         break;
                     case SimEventType.ExplosionDetonated:
                         TriggerShockwaveVisual(ToUnity(ev.Position), ev.ImpactSpeedMps);
@@ -1811,7 +1917,7 @@ namespace BallKick.Game
             float scale = Mathf.Max(0.5f, _lastUiScale);
             float vw = Screen.width / scale;
             Vector2 guiPos = new Vector2(screenPos.x / scale, (Screen.height - screenPos.y) / scale);
-            float leftH = _showTuningDrawer ? 452f : 220f;
+            float leftH = _showTuningDrawer ? 544f : 220f;
             if (new Rect(12, 12, 306, leftH).Contains(guiPos)) return true;
             float rw = 476f;
             float rx = (vw - rw) * 0.5f;
@@ -1995,6 +2101,35 @@ namespace BallKick.Game
                 if (GUI.Button(new Rect(94, 414, 66, 24), "T2", _buttonStyle)) { SkillCheck?.ForceTier(2); _keyboardCharging = true; Config.MarkTuningDirty(); }
                 if (GUI.Button(new Rect(164, 414, 66, 24), "T3", _buttonStyle)) { SkillCheck?.ForceTier(3); _keyboardCharging = true; Config.MarkTuningDirty(); }
                 if (GUI.Button(new Rect(234, 414, 68, 24), "T4", _buttonStyle)) { SkillCheck?.ForceTier(4); _keyboardCharging = true; Config.MarkTuningDirty(); }
+
+                // One-click Skins & Quirks triggers (Magic 8-Ball).
+                DrawRect(new Rect(16, 452, 298, 86), new Color(0.08f, 0.07f, 0.06f, 0.94f));
+                string wearLbl = (MagicEightBallEquipped && EightBallWear != null) ? $"Skins & Quirks (8-Ball {EightBallWear.IntegrityPct}%)" : "Skins & Quirks";
+                GUI.Label(new Rect(24, 456, 282, 18), wearLbl, _headerStyle);
+                if (GUI.Button(new Rect(24, 478, 138, 24), MagicEightBallEquipped ? "Fresh 8-Ball" : "Equip 8-Ball", _buttonStyle))
+                {
+                    ToggleMagicEightBall(true);
+                    Config.MarkTuningDirty();
+                }
+                if (GUI.Button(new Rect(166, 478, 136, 24), "Burst Shell", _buttonStyle))
+                {
+                    if (!MagicEightBallEquipped) ToggleMagicEightBall(true);
+                    if (EightBallWear != null && EightBallWear.ForceBurst(out _)) HandleEightBallBurst();
+                    Config.MarkTuningDirty();
+                }
+                if (GUI.Button(new Rect(24, 506, 138, 24), "TRY AGAIN LATER", _buttonStyle))
+                {
+                    var crit = CriticalFailQuirkResolver.Evaluate(EightBallConfig.SkillKickFakeout, true, ChaosEnabled, World.Rng, forceTrigger: true);
+                    _fortunePopupText = crit.HeadlineText;
+                    _fortunePopupTimer = 1.4f;
+                    _isCriticalFailBanner = true;
+                    Config.MarkTuningDirty();
+                }
+                if (GUI.Button(new Rect(166, 506, 136, 24), EightBallConfig != null && EightBallConfig.V2GhostModifierEnabled ? "V2 Ghost: ON" : "V2 Ghost: OFF", _buttonStyle))
+                {
+                    if (EightBallConfig != null) EightBallConfig.V2GhostModifierEnabled = !EightBallConfig.V2GhostModifierEnabled;
+                    Config.MarkTuningDirty();
+                }
             }
 
             // Top-right timer & controls.
@@ -2042,6 +2177,23 @@ namespace BallKick.Game
                 DrawRect(new Rect(bx, by, bw, 18), Palette.ShadowDeep);
                 DrawRect(new Rect(bx, by, bw * CurrentCharge01, 18), IsInCancelZone ? Palette.ArcCancel : Palette.ArcActive);
                 DrawRect(new Rect(bx + bw * _kickBuilder.CancelThreshold, by - 2, 2, 22), Palette.HudDangerRed);
+            }
+
+            // Magic 8-Ball blue-triangle fortune / deadpan TRY AGAIN LATER critical-fail popup.
+            if (_fortunePopupTimer > 0f && !string.IsNullOrEmpty(_fortunePopupText))
+            {
+                float pw = 360f;
+                float ph = 48f;
+                float px = (vw - pw) * 0.5f;
+                float py = vh * 0.22f;
+                Color border = _isCriticalFailBanner ? Palette.HudDangerRed : new Color(0.28f, 0.56f, 0.98f, 1f);
+                Color bg = _isCriticalFailBanner ? new Color(0.14f, 0.05f, 0.05f, 0.96f) : new Color(0.06f, 0.14f, 0.34f, 0.96f);
+                DrawRect(new Rect(px - 3, py - 3, pw + 6, ph + 6), border);
+                DrawRect(new Rect(px, py, pw, ph), bg);
+                Color prevH = _headerStyle.normal.textColor;
+                _headerStyle.normal.textColor = Color.white;
+                GUI.Label(new Rect(px, py + 12, pw, 24), _fortunePopupText, _headerStyle);
+                _headerStyle.normal.textColor = prevH;
             }
 
             // Cartoon SMACK! release burst banner.

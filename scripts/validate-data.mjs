@@ -70,6 +70,34 @@ export function validateKickChargeSchema(cfg, fileName = 'kick_charge_and_skill_
   return errors;
 }
 
+export function validateSkinSchema(cfg, fileName = 'skin_magic_eight_ball.json') {
+  const errors = [];
+  if (!cfg || typeof cfg !== 'object') return [`${fileName}: root must be an object`];
+  if ('grantDoOverBounceWindowMs' in cfg || 'allowDoOverBounceWindowMs' in cfg) {
+    errors.push(`${fileName}: forbidden do-over bounce key detected`);
+  }
+  const fk = cfg.skillKickFakeout;
+  if (fk) {
+    if ('grantDoOverBounceWindowMs' in fk || fk.allowDoOverBounce !== false) {
+      errors.push(`${fileName}: skillKickFakeout must enforce allowDoOverBounce: false with no do-over window`);
+    }
+    if (fk.clearSkillMultiplier !== true || fk.suppressChaosPayload !== true) {
+      errors.push(`${fileName}: skillKickFakeout must set clearSkillMultiplier: true and suppressChaosPayload: true`);
+    }
+  } else {
+    errors.push(`${fileName}: missing skillKickFakeout`);
+  }
+  if (!Array.isArray(cfg.fortunes) || cfg.fortunes.length === 0) {
+    errors.push(`${fileName}: fortunes must be a non-empty array`);
+  } else {
+    const sum = cfg.fortunes.reduce((acc, f) => acc + (f.weightInt ?? 0), 0);
+    if (sum !== 100) {
+      errors.push(`${fileName}: sum(fortunes[].weightInt) must equal 100 (got ${sum})`);
+    }
+  }
+  return errors;
+}
+
 export function validateIntegerConfigObject(data, fileName) {
   const violations = [];
   collectFloatViolations(data, fileName, violations);
@@ -104,6 +132,19 @@ export function validateDataDirectory(dataDir) {
     if (fileName === 'kick_charge_and_skill_check.json') {
       errors.push(...validateKickChargeSchema(parsed, fileName));
     }
+  }
+
+  // Validate Magic 8-Ball skin config when present.
+  try {
+    const skinPath = resolve(dataDir, 'skins/skin_magic_eight_ball.json');
+    const skinRaw = readFileSync(skinPath, 'utf8');
+    const skinDecimal = skinRaw.match(/(?<!["\w])(-?\d+\.\d+)(?!["\w])/);
+    if (skinDecimal) errors.push(`skins/skin_magic_eight_ball.json: raw decimal literal detected (${skinDecimal[1]})`);
+    const skinParsed = JSON.parse(skinRaw);
+    errors.push(...validateIntegerConfigObject(skinParsed, 'skins/skin_magic_eight_ball.json'));
+    errors.push(...validateSkinSchema(skinParsed, 'skins/skin_magic_eight_ball.json'));
+  } catch (err) {
+    errors.push(`skins/skin_magic_eight_ball.json: ${err.message}`);
   }
 
   return errors;

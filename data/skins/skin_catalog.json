@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "1.0.0",
+  "skins": [
+    {
+      "skinId": "classic_kickball",
+      "label": "Classic Kickball",
+      "archetype": "starter",
+      "assetKey": "skins.ball.classic_kickball",
+      "monetizationTier": "free"
+    },
+    {
+      "skinId": "magic_eight_ball",
+      "label": "Magic 8-Ball",
+      "archetype": "novelty_quirk",
+      "assetKey": "skins.ball.magic_eight_ball",
+      "monetizationTier": "store_cosmetic"
+    }
+  ]
+}
