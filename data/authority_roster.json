@@ -1,0 +1,77 @@
+{
+  "schemaVersion": "1.0.0",
+  "profiles": [
+    {
+      "authorityId": "mom_den",
+      "roomTier": "den",
+      "displayName": "Mom",
+      "barkLines": ["HEY! Not the lamp!", "Who threw that ball inside?!", "Stop right there!"],
+      "windupMs": 1400,
+      "chaseSpeedCmPerSec": 360,
+      "chaseRingRadiusCm": 900,
+      "skillCheckRangeCm": 310,
+      "staggerBaseMs": 8500,
+      "hassleAction": "swap_foam_ball",
+      "calmModeBehavior": "friendly_wave"
+    },
+    {
+      "authorityId": "pap_yard",
+      "roomTier": "yard",
+      "displayName": "Pap",
+      "barkLines": ["Hey! My flamingos!", "Get off the flowerbed!", "I just painted that fence!"],
+      "windupMs": 1500,
+      "chaseSpeedCmPerSec": 340,
+      "chaseRingRadiusCm": 1000,
+      "skillCheckRangeCm": 320,
+      "staggerBaseMs": 9000,
+      "hassleAction": "fence_fetch_detour",
+      "calmModeBehavior": "cheerful_toss_back"
+    },
+    {
+      "authorityId": "watch_block",
+      "roomTier": "culdesac",
+      "displayName": "Neighborhood Watch",
+      "barkLines": ["Code 7! Loose kickball!", "Not on my cul-de-sac!", "Deploying trash-can blockade!"],
+      "windupMs": 1200,
+      "chaseSpeedCmPerSec": 385,
+      "chaseRingRadiusCm": 1050,
+      "skillCheckRangeCm": 320,
+      "staggerBaseMs": 9000,
+      "hassleAction": "trash_can_blocker",
+      "calmModeBehavior": "thumbs_up_patrol"
+    },
+    {
+      "authorityId": "ranger_park",
+      "roomTier": "park",
+      "displayName": "Park Ranger",
+      "barkLines": ["Keep off the grass!", "Cones deployed!", "Show me your permit!"],
+      "windupMs": 1100,
+      "chaseSpeedCmPerSec": 410,
+      "chaseRingRadiusCm": 1200,
+      "skillCheckRangeCm": 330,
+      "staggerBaseMs": 8500,
+      "hassleAction": "deploy_keep_off_cones",
+      "calmModeBehavior": "whistle_greeting"
+    },
+    {
+      "authorityId": "bikecop_plaza",
+      "roomTier": "plaza",
+      "displayName": "Bike Cop",
+      "barkLines": ["Whoa there, slugger!", "Impounding that turbo ball!", "Pull over to the curb!"],
+      "windupMs": 1000,
+      "chaseSpeedCmPerSec": 440,
+      "chaseRingRadiusCm": 1300,
+      "skillCheckRangeCm": 340,
+      "staggerBaseMs": 9500,
+      "hassleAction": "impound_heavy_mod",
+      "calmModeBehavior": "bell_ding_salute"
+    }
+  ],
+  "ballKneeReactions": {
+    "beach": { "staggerMs": 1200, "popup": "BONK!", "cracksGuard": 0, "sfxKey": "sfx_bonk_foam" },
+    "soccer": { "staggerMs": 8500, "popup": "OOH, MY KNEE!", "cracksGuard": 0, "sfxKey": "sfx_wince_cartoon" },
+    "bouncy": { "staggerMs": 10500, "popup": "DOUBLE-BANK KNEE!", "cracksGuard": 0, "sfxKey": "sfx_boing_knee" },
+    "heavy": { "staggerMs": 11000, "popup": "GEAR SCATTER!", "cracksGuard": 1, "sfxKey": "sfx_clatter_armored" },
+    "explosive": { "staggerMs": 10000, "popup": "CONFETTI PUFF!", "cracksGuard": 1, "sfxKey": "sfx_puff_confetti" }
+  }
+}

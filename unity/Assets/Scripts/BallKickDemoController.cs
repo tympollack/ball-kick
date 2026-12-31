@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using BallKick.Game.Client.AI;
 using BallKick.Game.Client.Avatar;
 using BallKick.Game.Client.CameraRig;
+using BallKick.SimCore.AI;
 using BallKick.SimCore.Commands;
 using BallKick.SimCore.Config;
 using BallKick.SimCore.Destruction;
@@ -35,6 +37,8 @@ namespace BallKick.Game
         public SimulationWorld World { get; private set; }
         public ConfigRegistry Config { get; private set; }
         public PlayerMover Player { get; private set; }
+        public AuthorityChaseFSM Authority { get; private set; }
+        public bool ChaosEnabled { get; set; } = true;
         public StationaryChargeController StationaryCharge { get; private set; }
         public LiveBallSkillCheckStateMachine SkillCheck { get; private set; }
         public LiveBallGateConfig LiveBallGate { get; private set; } = LiveBallGateConfig.Default;
@@ -90,6 +94,7 @@ namespace BallKick.Game
         private readonly HoldAimKickBuilder _kickBuilder = new HoldAimKickBuilder(cancelThreshold: 0.08f, maxDragUnits: 165f);
         private NormalizedDragAimBuilder _dragAim;
         private KickerAvatarRig _avatarRig;
+        private AuthorityFigureView _authorityView;
         private OverShoulderFollowCamera _followCam;
         private GameObject _groundAimArrow;
         private Material _groundAimArrowMat;
@@ -234,6 +239,7 @@ namespace BallKick.Game
             SetupLightingAndCamera();
             BuildBallVisual();
             BuildAvatarRig();
+            BuildAuthorityView();
             BuildGroundAimArrow();
             BuildAimArcDots();
             BuildShardPool();
@@ -324,6 +330,14 @@ namespace BallKick.Game
             avatarGo.transform.SetParent(_worldRoot, false);
             _avatarRig = avatarGo.AddComponent<KickerAvatarRig>();
             _avatarRig.Initialize(_litShader);
+        }
+
+        private void BuildAuthorityView()
+        {
+            var go = new GameObject("AuthorityFigure");
+            go.transform.SetParent(_worldRoot, false);
+            _authorityView = go.AddComponent<AuthorityFigureView>();
+            _authorityView.Initialize(_litShader);
         }
 
         private void BuildGroundAimArrow()
@@ -563,6 +577,10 @@ namespace BallKick.Game
             }
             Player.Reset(CurrentRoom.TeePosition, SimVec3.Forward);
             _currentAimDirXZ = Vector3.forward;
+            var authHome = new SimVec3(CurrentRoom.Bounds.Max.X - 1.15f, 0f, CurrentRoom.Bounds.Max.Z - 1.25f);
+            var authProfile = AuthorityProfile.ForRoomTheme(CurrentRoom.Theme);
+            if (Authority == null) Authority = new AuthorityChaseFSM(authProfile, authHome);
+            else Authority.Configure(authProfile, authHome, CurrentRoom.RoomId);
             if (Config != null && Config.IsTuningDirty)
             {
                 World.ApplyBankPhysicsTuning(Config.BankPhysics);
@@ -1072,6 +1090,32 @@ namespace BallKick.Game
                     }
                 }
             }
+            if (Authority != null && Player != null)
+            {
+                if (CurrentScreen == AppScreen.Playing)
+                {
+                    Authority.Step(Time.deltaTime, Player.Position, ChaosEnabled);
+                    if (World.Ball.IsInFlight && (Authority.State == AuthorityState.Warn || Authority.State == AuthorityState.Chase))
+                    {
+                        float dist = SimVec3.Distance(
+                            new SimVec3(World.Ball.Position.X, 0f, World.Ball.Position.Z),
+                            new SimVec3(Authority.Position.X, 0f, Authority.Position.Z));
+                        if (dist <= 0.85f && World.Ball.Position.Y <= 1.35f)
+                        {
+                            string bType = ActiveModifierPreset == "armored" ? "heavy" : (ActiveModifierPreset == "explosive" ? "explosive" : "soccer");
+                            bool knocked = Authority.TryHitKnees(bType, kickerPlayerId: "local_player");
+                            ShowToast($"{Authority.Profile.DisplayName}: {Authority.LastPopup}");
+                            if (knocked)
+                            {
+                                SpawnShatterBurst(ToUnity(Authority.Position) + Vector3.up * 0.9f, Palette.HudAccentGold, 0, 10);
+                                _hitstopRemaining = ReduceMotion ? 0f : 0.045f;
+                                _shakeTrauma = ReduceMotion ? 0f : Mathf.Min(1f, _shakeTrauma + 0.55f);
+                            }
+                        }
+                    }
+                }
+                _authorityView?.ApplySnapshot(Authority, ToUnity(Player.Position), ReduceMotion, Time.deltaTime);
+            }
         }
 
         private void FixedUpdate()
@@ -1507,6 +1551,7 @@ namespace BallKick.Game
                         _hitstopRemaining = ReduceMotion ? 0f : 0.07f;
                         _shakeTrauma = ReduceMotion ? 0f : 1.0f;
                         _fovKick = ReduceMotion ? 0f : 7.0f;
+                        Authority?.AddHeat(45, ChaosEnabled);
                         break;
                     case SimEventType.PropShattered:
                         if (!string.IsNullOrEmpty(ev.PropId))
@@ -1536,6 +1581,7 @@ namespace BallKick.Game
                         _hitstopRemaining = ReduceMotion ? 0f : Mathf.Max(_hitstopRemaining, (ev.CostDeltaCents >= 35000 ? 0.055f : 0.035f) + extraArmoredHitstop);
                         _shakeTrauma = ReduceMotion ? 0f : Mathf.Min(1f, _shakeTrauma + (ActiveModifierPreset == "armored" ? 0.78f : 0.55f));
                         _fovKick = ReduceMotion ? 0f : Mathf.Max(_fovKick, ActiveModifierPreset == "armored" ? 5.8f : 4.5f);
+                        Authority?.AddHeat(28, ChaosEnabled);
                         break;
                     case SimEventType.RunWon:
                         Trial.CompleteCleared(World.RoundDurationSeconds - World.TimeRemainingSeconds, Ledger.TotalDamageUsd);
@@ -1744,6 +1790,8 @@ namespace BallKick.Game
             World.Reset();
             Player?.Reset(CurrentRoom.TeePosition, SimVec3.Forward);
             _currentAimDirXZ = Vector3.forward;
+            var authHome = new SimVec3(CurrentRoom.Bounds.Max.X - 1.15f, 0f, CurrentRoom.Bounds.Max.Z - 1.25f);
+            Authority?.Configure(AuthorityProfile.ForRoomTheme(CurrentRoom.Theme), authHome, CurrentRoom.RoomId);
             World.SetTeePosition(CurrentRoom.TeePosition);
             _followCam?.SnapToRoom(_cam, Config != null ? Config.CameraFollow : CameraFollowConfig.Default, CurrentRoom.TeePosition, CurrentRoom.Bounds);
             ResetRunStateInternal();
@@ -2012,6 +2060,24 @@ namespace BallKick.Game
                 _bannerTitleStyle.normal.textColor = prevB;
             }
 
+            // High-contrast Authority Chase / Knee-Shot alert pill.
+            if (Authority != null && Authority.State != AuthorityState.Patrol)
+            {
+                float aw = 340f;
+                float ax = (vw - aw) * 0.5f;
+                float ay = 132f;
+                Color aCol = Authority.State == AuthorityState.KneeGrabStagger ? Palette.HudSuccessGreen : (Authority.SkillCheckWindowOpen ? Palette.HudAccentGold : Palette.HudDangerRed);
+                DrawRect(new Rect(ax - 2, ay - 2, aw + 4, 32), aCol);
+                DrawRect(new Rect(ax, ay, aw, 28), new Color(0.08f, 0.07f, 0.06f, 0.94f));
+                Color prevA = _headerStyle.normal.textColor;
+                _headerStyle.normal.textColor = aCol;
+                string aLabel = Authority.SkillCheckWindowOpen
+                    ? $"{Authority.Profile.DisplayName.ToUpperInvariant()}: {Authority.LastPopup}"
+                    : $"{Authority.Profile.DisplayName.ToUpperInvariant()}: {Authority.LastPopup} ({Authority.HeatPct}%)";
+                GUI.Label(new Rect(ax, ay + 4, aw, 20), aLabel, _headerStyle);
+                _headerStyle.normal.textColor = prevA;
+            }
+
             // Glowing Air Combo indicator when jumping within radius of a live ball!
             if (CurrentScreen == AppScreen.Playing && Player != null && Player.IsAirborne && Player.IsWithinComboKickRadius(World.Ball.Position, World.Ball.IsInFlight))
             {
@@ -2170,7 +2236,7 @@ namespace BallKick.Game
         {
             DrawRect(new Rect(0, 0, vw, vh), new Color(0.06f, 0.05f, 0.04f, 0.62f));
             float mw = 520f;
-            float mh = 390f;
+            float mh = 420f;
             float mx = (vw - mw) * 0.5f;
             float my = (vh - mh) * 0.5f;
             DrawRect(new Rect(mx - 3, my - 3, mw + 6, mh + 6), Palette.HudAccentGold);
@@ -2179,16 +2245,20 @@ namespace BallKick.Game
             _bannerTitleStyle.normal.textColor = Palette.HudAccentGold;
             GUI.Label(new Rect(mx, my + 18, mw, 36), "SETTINGS", _bannerTitleStyle);
 
-            if (GUI.Button(new Rect(mx + 42, my + 74, mw - 84, 32), ReduceMotion ? "Reduce Motion: ON (Calm camera & wobble)" : "Reduce Motion: OFF (Full punch & shake)", _buttonStyle))
+            if (GUI.Button(new Rect(mx + 42, my + 70, mw - 84, 30), ReduceMotion ? "Reduce Motion: ON (Calm camera & wobble)" : "Reduce Motion: OFF (Full punch & shake)", _buttonStyle))
             {
                 ReduceMotion = !ReduceMotion;
+            }
+            if (GUI.Button(new Rect(mx + 42, my + 106, mw - 84, 28), ChaosEnabled ? "Chaos / Chases: ON (Authority reacts to damage)" : "Chaos / Chases: OFF (Calm Friendly Toy Mode)", _buttonStyle))
+            {
+                ChaosEnabled = !ChaosEnabled;
             }
 
             if (Config != null)
             {
                 var cam = Config.CameraFollow;
-                GUI.Label(new Rect(mx + 42, my + 122, 180, 22), $"Camera FOV: {cam.FovDeg}°", _receiptStyle);
-                int newFov = Mathf.RoundToInt(GUI.HorizontalSlider(new Rect(mx + 224, my + 127, mw - 266, 18), cam.FovDeg, 45, 80));
+                GUI.Label(new Rect(mx + 42, my + 146, 180, 22), $"Camera FOV: {cam.FovDeg}°", _receiptStyle);
+                int newFov = Mathf.RoundToInt(GUI.HorizontalSlider(new Rect(mx + 224, my + 151, mw - 266, 18), cam.FovDeg, 45, 80));
                 if (newFov != cam.FovDeg)
                 {
                     Config.SetCameraFollow(new CameraFollowConfig(cam.OffsetRightCm, cam.OffsetUpCm, cam.OffsetBackCm, cam.CenterBiasPct, cam.SmoothSpeedPct, newFov, cam.LookHeightCm), markDirty: false);
@@ -2196,29 +2266,29 @@ namespace BallKick.Game
 
                 var drag = Config.DragAim;
                 string polarityLabel = drag.DragPolarityInverted ? "Drag Polarity: Slingshot Pull-Back" : "Drag Polarity: Drag Forward";
-                if (GUI.Button(new Rect(mx + 42, my + 158, mw - 84, 32), polarityLabel, _buttonStyle))
+                if (GUI.Button(new Rect(mx + 42, my + 182, mw - 84, 30), polarityLabel, _buttonStyle))
                 {
                     Config.SetDragAim(new DragAimConfig(drag.FullPowerDragViewportHeightPct, drag.DragDeadzoneViewportHeightPct, drag.DragPolarityInverted ? 0 : 1, drag.MinLoftPct, drag.MaxChargeLoftBonusPct, drag.MaxLateralAimPct), markDirty: false);
                 }
 
-                GUI.Label(new Rect(mx + 42, my + 206, 180, 22), $"Drag Full Power: {drag.FullPowerDragViewportHeightPct}%", _receiptStyle);
-                int newPct = Mathf.RoundToInt(GUI.HorizontalSlider(new Rect(mx + 224, my + 211, mw - 266, 18), drag.FullPowerDragViewportHeightPct, 15, 45));
+                GUI.Label(new Rect(mx + 42, my + 226, 180, 22), $"Drag Full Power: {drag.FullPowerDragViewportHeightPct}%", _receiptStyle);
+                int newPct = Mathf.RoundToInt(GUI.HorizontalSlider(new Rect(mx + 224, my + 231, mw - 266, 18), drag.FullPowerDragViewportHeightPct, 15, 45));
                 if (newPct != drag.FullPowerDragViewportHeightPct)
                 {
                     Config.SetDragAim(new DragAimConfig(newPct, drag.DragDeadzoneViewportHeightPct, drag.DragPolarityInverted ? 1 : 0, drag.MinLoftPct, drag.MaxChargeLoftBonusPct, drag.MaxLateralAimPct), markDirty: false);
                 }
 
-                GUI.Label(new Rect(mx + 42, my + 244, 180, 22), $"Damage Scale: {Mathf.RoundToInt(DamageScale * 100f)}%", _receiptStyle);
-                float newScale = GUI.HorizontalSlider(new Rect(mx + 224, my + 249, mw - 266, 18), DamageScale, 0.25f, 2.0f);
+                GUI.Label(new Rect(mx + 42, my + 264, 180, 22), $"Damage Scale: {Mathf.RoundToInt(DamageScale * 100f)}%", _receiptStyle);
+                float newScale = GUI.HorizontalSlider(new Rect(mx + 224, my + 269, mw - 266, 18), DamageScale, 0.25f, 2.0f);
                 if (!Mathf.Approximately(newScale, DamageScale))
                 {
                     DamageScale = Mathf.Round(newScale * 20f) / 20f;
                     if (World != null) World.DamageScale = DamageScale;
                     if (!Mathf.Approximately(DamageScale, 1.0f)) Config.MarkTuningDirty();
                 }
-                GUI.Label(new Rect(mx + 42, my + 272, mw - 84, 18), Config.IsTuningDirty ? "Active status: Sandbox / Tuned (dev tuning enabled)" : "Active status: Daily Event defaults", _smallStyle);
+                GUI.Label(new Rect(mx + 42, my + 292, mw - 84, 18), Config.IsTuningDirty ? "Active status: Sandbox / Tuned (dev tuning enabled)" : "Active status: Daily Event defaults", _smallStyle);
 
-                if (GUI.Button(new Rect(mx + 42, my + 302, mw - 84, 30), "Reset Settings & Physics to Defaults", _buttonStyle))
+                if (GUI.Button(new Rect(mx + 42, my + 322, mw - 84, 30), "Reset Settings & Physics to Defaults", _buttonStyle))
                 {
                     ReduceMotion = false;
                     DamageScale = 1.0f;
@@ -2228,7 +2298,7 @@ namespace BallKick.Game
                 }
             }
 
-            if (GUI.Button(new Rect(mx + 42, my + 340, mw - 84, 36), "Back", _buttonStyle))
+            if (GUI.Button(new Rect(mx + 42, my + 366, mw - 84, 36), "Back", _buttonStyle))
             {
                 CurrentScreen = _settingsReturnScreen;
             }
