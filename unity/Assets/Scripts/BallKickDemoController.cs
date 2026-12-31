@@ -7,8 +7,10 @@ using BallKick.SimCore.AI;
 using BallKick.SimCore.Commands;
 using BallKick.SimCore.Config;
 using BallKick.SimCore.Destruction;
+using BallKick.SimCore.DevTriggers;
 using BallKick.SimCore.Hazards;
 using BallKick.SimCore.KickCharge;
+using BallKick.SimCore.Landscapes;
 using BallKick.SimCore.Levels;
 using BallKick.SimCore.Math;
 using BallKick.SimCore.Modifiers;
@@ -61,6 +63,11 @@ namespace BallKick.Game
         public EightBallFortuneResolver EightBallFortunes { get; private set; }
         public GhostModifierState GhostMod { get; private set; }
         public SkinTelemetryRingBuffer SkinTelemetry { get; private set; }
+        public LandscapeWindowController WindowController { get; private set; }
+        public StructureHealthResolver SharedStructure { get; private set; }
+        public RoomPresenceBridge Presence { get; private set; }
+        public RoomTriggerBus TriggerBus { get; private set; }
+        public bool IsDevOverlayOpen { get; set; }
         public float DamageScale { get; set; } = 1.0f;
         public int CurrentRoomIndex { get; private set; }
         public bool ReduceMotion { get; set; }
@@ -237,6 +244,13 @@ namespace BallKick.Game
             EightBallFortunes = new EightBallFortuneResolver(EightBallConfig);
             GhostMod = new GhostModifierState();
             SkinTelemetry = new SkinTelemetryRingBuffer();
+            WindowController = new LandscapeWindowController();
+            var st = WindowController.CurrentStage;
+            SharedStructure = new StructureHealthResolver(st.StructureMaxHp, st.SceneHpScalePct, st.WobbleThresholdPct);
+            Presence = new RoomPresenceBridge(st.MaxVisibleBalls);
+            Presence.JoinSharedRoom(WindowController.WindowId);
+            TriggerBus = new RoomTriggerBus(Config);
+            RegisterRoomTriggers();
             _followCam = new OverShoulderFollowCamera();
             _rooms = RoomCatalog.GetVerticalSliceRooms();
             Solver = new DestructionSolver(maxActiveDebris: ShardPoolSize);
@@ -338,6 +352,65 @@ namespace BallKick.Game
             {
                 World.ApplyBankPhysicsTuning(Config.BankPhysics);
             }
+        }
+
+        private void RegisterRoomTriggers()
+        {
+            TriggerBus.Register(RoomTriggerCommand.RotateSeed, _ =>
+            {
+                WindowController.RotateSeedOnly();
+                var st = WindowController.CurrentStage;
+                SharedStructure.Reset(st.StructureMaxHp, st.SceneHpScalePct, st.WobbleThresholdPct);
+                Presence.JoinSharedRoom(WindowController.WindowId);
+                ShowToast($"Seed rotated: {WindowController.CurrentSeedInt}");
+            });
+            TriggerBus.Register(RoomTriggerCommand.ToggleWindowPause, _ =>
+            {
+                WindowController.IsPaused = !WindowController.IsPaused;
+                ShowToast(WindowController.IsPaused ? "Window clock paused" : "Window clock resumed");
+            });
+            TriggerBus.Register(RoomTriggerCommand.AddWindowSeconds, _ => WindowController.AdjustSeconds(30));
+            TriggerBus.Register(RoomTriggerCommand.CloseRoomNow, _ =>
+            {
+                WindowController.CloseWindowNow();
+                var st = WindowController.CurrentStage;
+                SharedStructure.Reset(st.StructureMaxHp, st.SceneHpScalePct, st.WobbleThresholdPct);
+                Presence.JoinSharedRoom(WindowController.WindowId);
+                ShowToast($"Rotated stage: {st.DisplayName}");
+            });
+            TriggerBus.Register(RoomTriggerCommand.SetHpToOne, _ =>
+            {
+                SharedStructure.SetHpDirect(1);
+                ShowToast("Structure HP set to 1 (Final Straw!)");
+            });
+            TriggerBus.Register(RoomTriggerCommand.ResetYard, _ => RestartDemo());
+            TriggerBus.Register(RoomTriggerCommand.SpawnDummyGhost, _ =>
+            {
+                string id = $"ghost_{Presence.TotalEntrants + 1}";
+                Presence.RecordGhostOrLiveEntry(id, isLive: false, isFriend: false, recentDamageInt: 150 + Presence.TotalEntrants * 20, new GhostCheckpoint(0, 0, 50, 200, "soccer", 120));
+                ShowToast($"Ghost added ({Presence.TotalEntrants} in shared room)");
+            });
+            TriggerBus.Register(RoomTriggerCommand.SimulateDisconnect, _ =>
+            {
+                Presence.SimulateDisconnectFallback();
+                ShowToast("Offline ghost fallback active");
+            });
+            TriggerBus.Register(RoomTriggerCommand.ToggleChaosMode, _ =>
+            {
+                ChaosEnabled = !ChaosEnabled;
+                ShowToast(ChaosEnabled ? "Chaos Mode: ON" : "Calm Mode: ON");
+            });
+            TriggerBus.Register(RoomTriggerCommand.ForceWarn, _ => Authority?.AddHeat(60, true));
+            TriggerBus.Register(RoomTriggerCommand.ForceChase, _ =>
+            {
+                Authority?.AddHeat(80, true);
+                if (Authority != null) for (int i = 0; i < 16; i++) Authority.Step(0.1f, Player.Position, true);
+            });
+            TriggerBus.Register(RoomTriggerCommand.ForceKneeStagger, _ =>
+            {
+                Authority?.AddHeat(80, true);
+                Authority?.TryHitKnees("soccer", "local_player");
+            });
         }
 
         private void BuildAvatarRig()
@@ -1058,6 +1131,10 @@ namespace BallKick.Game
             if (_toastTimer > 0f) _toastTimer -= Time.unscaledDeltaTime;
             if (_smackBannerTimer > 0f) _smackBannerTimer -= Time.unscaledDeltaTime;
             if (_fortunePopupTimer > 0f) _fortunePopupTimer -= Time.unscaledDeltaTime;
+            if (CurrentPlayMode == GamePlayMode.DailyEvent && CurrentScreen == AppScreen.Playing && WindowController != null)
+            {
+                WindowController.AdvanceMs(Mathf.RoundToInt(Time.deltaTime * 1000f));
+            }
             if (EightBallFortunes != null) EightBallFortunes.AdvanceMs(Mathf.RoundToInt(Time.deltaTime * 1000f));
             if (GhostMod != null && GhostMod.IsActive)
             {
@@ -1165,6 +1242,12 @@ namespace BallKick.Game
         {
             var kb = Keyboard.current;
             if (kb == null) return;
+
+            if (kb.backquoteKey.wasPressedThisFrame || kb.f1Key.wasPressedThisFrame)
+            {
+                IsDevOverlayOpen = !IsDevOverlayOpen;
+                return;
+            }
 
             if (kb.escapeKey.wasPressedThisFrame && !IsCharging)
             {
@@ -1688,6 +1771,14 @@ namespace BallKick.Game
                         _shakeTrauma = ReduceMotion ? 0f : Mathf.Min(1f, _shakeTrauma + (ActiveModifierPreset == "armored" ? 0.78f : 0.55f));
                         _fovKick = ReduceMotion ? 0f : Mathf.Max(_fovKick, ActiveModifierPreset == "armored" ? 5.8f : 4.5f);
                         Authority?.AddHeat(28, ChaosEnabled);
+                        if (SharedStructure != null && !SharedStructure.IsCollapsed)
+                        {
+                            var receipt = SharedStructure.ApplyDamage("local_player", Mathf.Max(50, ev.CostDeltaCents / 100), isStarterBall: ActiveModifierPreset == "plain");
+                            if (receipt.IsFinalStraw)
+                            {
+                                ShowToast($"FINAL STRAW! ({receipt.BonusMultiplierAppliedInt}x bonus!)");
+                            }
+                        }
                         break;
                     case SimEventType.RunWon:
                         Trial.CompleteCleared(World.RoundDurationSeconds - World.TimeRemainingSeconds, Ledger.TotalDamageUsd);
@@ -2210,6 +2301,43 @@ namespace BallKick.Game
                 _bannerTitleStyle.normal.textColor = Palette.ShadowDeep;
                 GUI.Label(new Rect(fx, fy, fw, fh), _activeSmackBanner, _bannerTitleStyle);
                 _bannerTitleStyle.normal.textColor = prevB;
+            }
+
+            // Compact Shared Daily Event Window strip during Daily Event mode.
+            if (CurrentPlayMode == GamePlayMode.DailyEvent && WindowController != null && SharedStructure != null && Presence != null)
+            {
+                float sw = 476f;
+                float sx = (vw - sw) * 0.5f;
+                DrawRect(new Rect(sx, 84, sw, 26), new Color(0.08f, 0.10f, 0.12f, 0.88f));
+                string wobTag = SharedStructure.IsWobbling ? " • WOBBLING!" : (SharedStructure.IsCollapsed ? " • COLLAPSED!" : string.Empty);
+                GUI.Label(new Rect(sx + 8, 88, sw - 16, 18), $"Shared Room: {WindowController.CurrentStage.DisplayName}  •  {WindowController.RemainingSecondsInt}s  •  HP {SharedStructure.CurrentHpInt}/{SharedStructure.MaxHpInt}{wobTag}  •  Balls {Presence.GetVisibleBalls().Count}/{Presence.MaxVisibleBalls}", _smallStyle);
+            }
+
+            // Backtick / F1 Keyboard DevOverlay backed by IRoomTriggerBus.
+            if (IsDevOverlayOpen && TriggerBus != null && WindowController != null && SharedStructure != null)
+            {
+                float dw = 320f;
+                float dh = 290f;
+                float dx = vw - dw - 16f;
+                float dy = 166f;
+                DrawRect(new Rect(dx - 2, dy - 2, dw + 4, dh + 4), Palette.HudAccentGold);
+                DrawRect(new Rect(dx, dy, dw, dh), new Color(0.07f, 0.07f, 0.08f, 0.96f));
+                GUI.Label(new Rect(dx + 10, dy + 6, dw - 20, 20), "DEV OVERLAY (` / F1) — SANDBOX TRIGGERS", _headerStyle);
+                GUI.Label(new Rect(dx + 10, dy + 26, dw - 20, 18), $"Stage: {WindowController.CurrentStage.StageId} • Seed {WindowController.CurrentSeedInt} • HP {SharedStructure.CurrentHpInt}", _receiptStyle);
+                if (GUI.Button(new Rect(dx + 10, dy + 50, 146, 24), "Rotate Seed", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.RotateSeed);
+                if (GUI.Button(new Rect(dx + 162, dy + 50, 148, 24), WindowController.IsPaused ? "Resume Clock" : "Pause Clock", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.ToggleWindowPause);
+                if (GUI.Button(new Rect(dx + 10, dy + 78, 146, 24), "+30s Window", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.AddWindowSeconds);
+                if (GUI.Button(new Rect(dx + 162, dy + 78, 148, 24), "Close Room Now", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.CloseRoomNow);
+                if (GUI.Button(new Rect(dx + 10, dy + 106, 146, 24), "Set HP = 1", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.SetHpToOne);
+                if (GUI.Button(new Rect(dx + 162, dy + 106, 148, 24), "Reset Yard", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.ResetYard);
+                if (GUI.Button(new Rect(dx + 10, dy + 134, 146, 24), "Spawn Dummy Ghost", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.SpawnDummyGhost);
+                if (GUI.Button(new Rect(dx + 162, dy + 134, 148, 24), "Sim Disconnect", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.SimulateDisconnect);
+                if (GUI.Button(new Rect(dx + 10, dy + 162, 146, 24), "Force Warn", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.ForceWarn);
+                if (GUI.Button(new Rect(dx + 162, dy + 162, 148, 24), "Force Chase", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.ForceChase);
+                if (GUI.Button(new Rect(dx + 10, dy + 190, 146, 24), "Force Knee Hit", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.ForceKneeStagger);
+                if (GUI.Button(new Rect(dx + 162, dy + 190, 148, 24), ChaosEnabled ? "Chaos: ON" : "Chaos: OFF", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.ToggleChaosMode);
+                GUI.Label(new Rect(dx + 10, dy + 224, dw - 20, 18), $"Triggers fired: {TriggerBus.Log.Count} • Dirty: {(Config != null && Config.IsTuningDirty)}", _receiptStyle);
+                if (GUI.Button(new Rect(dx + 10, dy + 250, dw - 20, 26), "Close Overlay (` / F1)", _buttonStyle)) IsDevOverlayOpen = false;
             }
 
             // High-contrast Authority Chase / Knee-Shot alert pill.

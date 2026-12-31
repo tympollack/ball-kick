@@ -70,6 +70,27 @@ export function validateKickChargeSchema(cfg, fileName = 'kick_charge_and_skill_
   return errors;
 }
 
+export function validateLandscapeSchema(cfg, validAuthorityIds, fileName = 'landscape_tiers.json') {
+  const errors = [];
+  if (!cfg || typeof cfg !== 'object') return [`${fileName}: root must be an object`];
+  if (!Array.isArray(cfg.stages) || cfg.stages.length === 0) {
+    errors.push(`${fileName}: stages must be a non-empty array`);
+    return errors;
+  }
+  for (const s of cfg.stages) {
+    if ('minPlayers' in s || 'maxPlayers' in s) {
+      errors.push(`${fileName}: stage "${s.stageId}" must not define minPlayers/maxPlayers (single shared event room policy)`);
+    }
+    if (s.openWindowSeconds <= 0 || s.maxVisibleBalls <= 0 || s.structureMaxHp <= 0 || s.sceneHpScalePct <= 0) {
+      errors.push(`${fileName}: stage "${s.stageId}" has invalid positive bounds`);
+    }
+    if (validAuthorityIds && !validAuthorityIds.has(s.authorityProfileId)) {
+      errors.push(`${fileName}: stage "${s.stageId}" references unknown authorityProfileId "${s.authorityProfileId}"`);
+    }
+  }
+  return errors;
+}
+
 export function validateSkinSchema(cfg, fileName = 'skin_magic_eight_ball.json') {
   const errors = [];
   if (!cfg || typeof cfg !== 'object') return [`${fileName}: root must be an object`];
@@ -145,6 +166,23 @@ export function validateDataDirectory(dataDir) {
     errors.push(...validateSkinSchema(skinParsed, 'skins/skin_magic_eight_ball.json'));
   } catch (err) {
     errors.push(`skins/skin_magic_eight_ball.json: ${err.message}`);
+  }
+
+  // Validate landscape_tiers.json + cross-file authorityProfileId references.
+  try {
+    const rosterRaw = readFileSync(resolve(dataDir, 'authority_roster.json'), 'utf8');
+    const roster = JSON.parse(rosterRaw);
+    const validAuthIds = new Set((roster.profiles ?? []).map((p) => p.authorityId));
+
+    const landPath = resolve(dataDir, 'landscape_tiers.json');
+    const landRaw = readFileSync(landPath, 'utf8');
+    const landDecimal = landRaw.match(/(?<!["\w])(-?\d+\.\d+)(?!["\w])/);
+    if (landDecimal) errors.push(`landscape_tiers.json: raw decimal literal detected (${landDecimal[1]})`);
+    const landParsed = JSON.parse(landRaw);
+    errors.push(...validateIntegerConfigObject(landParsed, 'landscape_tiers.json'));
+    errors.push(...validateLandscapeSchema(landParsed, validAuthIds, 'landscape_tiers.json'));
+  } catch (err) {
+    errors.push(`landscape_tiers.json: ${err.message}`);
   }
 
   return errors;

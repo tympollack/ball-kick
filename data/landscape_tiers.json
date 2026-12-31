@@ -1,0 +1,62 @@
+{
+  "schemaVersion": "1.0.0",
+  "sharedRoomPolicy": "single_active_event_room",
+  "defaultMaxVisibleBalls": 24,
+  "stages": [
+    {
+      "stageId": "den",
+      "displayName": "Living Room Den",
+      "openWindowSeconds": 180,
+      "maxVisibleBalls": 24,
+      "structureMaxHp": 1200,
+      "sceneHpScalePct": 100,
+      "wobbleThresholdPct": 25,
+      "authorityProfileId": "mom_den",
+      "seedPoolIds": [104729, 108301, 112907]
+    },
+    {
+      "stageId": "yard",
+      "displayName": "Backyard Fence",
+      "openWindowSeconds": 240,
+      "maxVisibleBalls": 24,
+      "structureMaxHp": 1800,
+      "sceneHpScalePct": 120,
+      "wobbleThresholdPct": 25,
+      "authorityProfileId": "pap_yard",
+      "seedPoolIds": [221953, 226103, 231041]
+    },
+    {
+      "stageId": "culdesac",
+      "displayName": "Cul-de-Sac Garage",
+      "openWindowSeconds": 240,
+      "maxVisibleBalls": 24,
+      "structureMaxHp": 2400,
+      "sceneHpScalePct": 140,
+      "wobbleThresholdPct": 20,
+      "authorityProfileId": "watch_block",
+      "seedPoolIds": [339101, 344017, 349213]
+    },
+    {
+      "stageId": "park",
+      "displayName": "Community Park",
+      "openWindowSeconds": 300,
+      "maxVisibleBalls": 32,
+      "structureMaxHp": 3600,
+      "sceneHpScalePct": 180,
+      "wobbleThresholdPct": 20,
+      "authorityProfileId": "ranger_park",
+      "seedPoolIds": [451207, 456011, 461009]
+    },
+    {
+      "stageId": "plaza",
+      "displayName": "Town Plaza",
+      "openWindowSeconds": 300,
+      "maxVisibleBalls": 36,
+      "structureMaxHp": 5000,
+      "sceneHpScalePct": 220,
+      "wobbleThresholdPct": 15,
+      "authorityProfileId": "bikecop_plaza",
+      "seedPoolIds": [562111, 568003, 574109]
+    }
+  ]
+}
