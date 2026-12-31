@@ -214,8 +214,28 @@ namespace BallKick.Game
             host.AddComponent<BallKickDemoController>();
         }
 
+        public bool TouchControlsVisible { get; set; }
+        private float _touchMoveRight;
+        private float _touchMoveForward;
+        private bool _touchJumpQueued;
+        private bool _touchKickDownQueued;
+        private bool _touchKickHold;
+        private bool _touchKickUpQueued;
+        private bool _touchKickWasActive;
+
         private static bool IsMockModeOptedIn()
         {
+#if BALLKICK_WEBGL_DEMO
+            return true;
+#elif UNITY_WEBGL && !UNITY_EDITOR
+            string absUrl = Application.absoluteURL ?? string.Empty;
+            if (absUrl.IndexOf("mock=1", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                absUrl.IndexOf("BALLKICK_MOCK_MODE=true", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+            return false;
+#else
             string envVal = Environment.GetEnvironmentVariable("BALLKICK_MOCK_MODE");
             if (!string.IsNullOrWhiteSpace(envVal))
             {
@@ -247,10 +267,12 @@ namespace BallKick.Game
             }
 
             return false;
+#endif
         }
 
         private void Awake()
         {
+            TouchControlsVisible = Application.isMobilePlatform || Application.platform == RuntimePlatform.WebGLPlayer || Touchscreen.current != null;
             _litShader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
             _unlitShader = Shader.Find("Universal Render Pipeline/Unlit") ?? _litShader;
             _mockModeEnabled = IsMockModeOptedIn();
@@ -1696,16 +1718,19 @@ namespace BallKick.Game
 
             float moveRight = 0f;
             float moveForward = 0f;
-            bool leftPressed = _guiHeldKeys.Contains(KeyCode.A) || _guiHeldKeys.Contains(KeyCode.LeftArrow) || (kb != null && (kb.aKey.isPressed || kb.leftArrowKey.isPressed));
-            bool rightPressed = _guiHeldKeys.Contains(KeyCode.D) || _guiHeldKeys.Contains(KeyCode.RightArrow) || (kb != null && (kb.dKey.isPressed || kb.rightArrowKey.isPressed));
-            bool backPressed = _guiHeldKeys.Contains(KeyCode.S) || _guiHeldKeys.Contains(KeyCode.DownArrow) || (kb != null && (kb.sKey.isPressed || kb.downArrowKey.isPressed));
-            bool fwdPressed = _guiHeldKeys.Contains(KeyCode.W) || _guiHeldKeys.Contains(KeyCode.UpArrow) || (kb != null && (kb.wKey.isPressed || kb.upArrowKey.isPressed));
+            bool leftPressed = _touchMoveRight < -0.1f || _guiHeldKeys.Contains(KeyCode.A) || _guiHeldKeys.Contains(KeyCode.LeftArrow) || (kb != null && (kb.aKey.isPressed || kb.leftArrowKey.isPressed));
+            bool rightPressed = _touchMoveRight > 0.1f || _guiHeldKeys.Contains(KeyCode.D) || _guiHeldKeys.Contains(KeyCode.RightArrow) || (kb != null && (kb.dKey.isPressed || kb.rightArrowKey.isPressed));
+            bool backPressed = _touchMoveForward < -0.1f || _guiHeldKeys.Contains(KeyCode.S) || _guiHeldKeys.Contains(KeyCode.DownArrow) || (kb != null && (kb.sKey.isPressed || kb.downArrowKey.isPressed));
+            bool fwdPressed = _touchMoveForward > 0.1f || _guiHeldKeys.Contains(KeyCode.W) || _guiHeldKeys.Contains(KeyCode.UpArrow) || (kb != null && (kb.wKey.isPressed || kb.upArrowKey.isPressed));
+            _touchMoveRight = 0f;
+            _touchMoveForward = 0f;
             if (leftPressed) moveRight -= 1f;
             if (rightPressed) moveRight += 1f;
             if (backPressed) moveForward -= 1f;
             if (fwdPressed) moveForward += 1f;
             bool sprint = _guiHeldKeys.Contains(KeyCode.LeftShift) || _guiHeldKeys.Contains(KeyCode.RightShift) || (kb != null && (kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed));
-            bool jumpPressed = _guiJumpQueued || (kb != null && kb.spaceKey.wasPressedThisFrame);
+            bool jumpPressed = _touchJumpQueued || _guiJumpQueued || (kb != null && kb.spaceKey.wasPressedThisFrame);
+            _touchJumpQueued = false;
             _guiJumpQueued = false;
 
             if (Player != null)
@@ -1731,9 +1756,15 @@ namespace BallKick.Game
             if (_guiHeldKeys.Contains(KeyCode.E) || (kb != null && kb.eKey.isPressed)) spinDelta += 1f;
             CurrentSpin = Mathf.Clamp(CurrentSpin + spinDelta * Time.deltaTime * 1.6f, -1f, 1f);
 
-            bool kickDown = _guiKickDownQueued || (kb != null && kb.kKey.wasPressedThisFrame);
-            bool kickHeld = _guiHeldKeys.Contains(KeyCode.K) || (kb != null && kb.kKey.isPressed);
-            bool kickUp = _guiKickUpQueued || (kb != null && kb.kKey.wasReleasedThisFrame);
+            if (_touchKickHold && !_touchKickWasActive) _touchKickDownQueued = true;
+            if (!_touchKickHold && _touchKickWasActive) _touchKickUpQueued = true;
+            _touchKickWasActive = _touchKickHold;
+            bool kickDown = _touchKickDownQueued || _guiKickDownQueued || (kb != null && kb.kKey.wasPressedThisFrame);
+            bool kickHeld = _touchKickHold || _guiHeldKeys.Contains(KeyCode.K) || (kb != null && kb.kKey.isPressed);
+            bool kickUp = _touchKickUpQueued || _guiKickUpQueued || (kb != null && kb.kKey.wasReleasedThisFrame);
+            _touchKickDownQueued = false;
+            _touchKickUpQueued = false;
+            _touchKickHold = false;
             _guiKickDownQueued = false;
             _guiKickUpQueued = false;
 
@@ -2502,6 +2533,12 @@ namespace BallKick.Game
             float rx = (vw - rw) * 0.5f;
             if (new Rect(rx - 4, 12, rw + 8, 72).Contains(guiPos)) return true;
             if (new Rect(vw - 252, 12, 240, 150).Contains(guiPos)) return true;
+            if (TouchControlsVisible)
+            {
+                float vh = Screen.height / scale;
+                if (new Rect(14, vh - 210, 210, 198).Contains(guiPos)) return true;
+                if (new Rect(vw - 224, vh - 210, 210, 198).Contains(guiPos)) return true;
+            }
             return false;
         }
 
@@ -2938,6 +2975,24 @@ namespace BallKick.Game
                 _headerStyle.normal.textColor = Palette.HudSuccessGreen;
                 GUI.Label(new Rect(cx, cy + 4, cw, 22), "AIR COMBO READY! (LMB / K)", _headerStyle);
                 _headerStyle.normal.textColor = prevC;
+            }
+
+            // Mobile / tablet virtual touch controls (auto-enabled on mobile, WebGL, and touchscreens).
+            if (CurrentScreen == AppScreen.Playing && TouchControlsVisible)
+            {
+                float padX = 22f;
+                float padY = vh - 196f;
+                if (GUI.RepeatButton(new Rect(padX + 60, padY, 56, 56), "▲", _buttonStyle)) _touchMoveForward = 1f;
+                if (GUI.RepeatButton(new Rect(padX, padY + 60, 56, 56), "◄", _buttonStyle)) _touchMoveRight = -1f;
+                if (GUI.RepeatButton(new Rect(padX + 120, padY + 60, 56, 56), "►", _buttonStyle)) _touchMoveRight = 1f;
+                if (GUI.RepeatButton(new Rect(padX + 60, padY + 120, 56, 56), "▼", _buttonStyle)) _touchMoveForward = -1f;
+
+                float actX = vw - 208f;
+                float actY = vh - 190f;
+                string kickLbl = IsActionSlowMoActive ? "TAP!" : "KICK";
+                if (GUI.RepeatButton(new Rect(actX + 94, actY, 92, 74), kickLbl, _buttonStyle)) _touchKickHold = true;
+                if (GUI.Button(new Rect(actX, actY + 86, 92, 66), "JUMP", _buttonStyle)) _touchJumpQueued = true;
+                if (GUI.Button(new Rect(actX + 102, actY + 86, 84, 66), "RESET", _buttonStyle)) RestartDemo();
             }
 
             // Bottom control hint.
