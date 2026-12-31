@@ -71,8 +71,11 @@ namespace BallKick.Game
         public RoomTriggerBus TriggerBus { get; private set; }
         public AchievementEvaluator Achievements { get; private set; }
         public SharedRoomSessionController SharedSession { get; private set; }
+        public DailyEventHighlightsService DailyHighlights { get; private set; }
+        public AuthorityTierGagSystem TierGags { get; private set; }
         public bool UsingRealtimeTransport { get; private set; }
         public bool IsDevOverlayOpen { get; set; }
+        private bool _showHighlightsPanel;
         public float DamageScale { get; set; } = 1.0f;
         public int CurrentRoomIndex { get; private set; }
         public bool ReduceMotion { get; set; }
@@ -447,6 +450,8 @@ namespace BallKick.Game
             BuildShockwaveRing();
             BuildEnvDecalSystem();
             ActiveDailyBucketKey = DailyEventSelector.ComputeBucketKey(DateTime.UtcNow, Config.DailyEventRules.ResetUtcHour);
+            DailyHighlights = new DailyEventHighlightsService(ActiveDailyBucketKey, Config.DailyEventRules.ResetUtcHour, Config.DailyEventRules.EmptyBoardParScoreInt);
+            TierGags = new AuthorityTierGagSystem();
             int dailyRoom = DailyEventSelector.SelectStageIndex(ActiveDailyBucketKey, _rooms.Count);
             LoadRoom(dailyRoom, _selectedMode);
             CurrentScreen = AppScreen.MainMenu;
@@ -1704,7 +1709,40 @@ namespace BallKick.Game
             {
                 if (CurrentScreen == AppScreen.Playing)
                 {
+                    if (DailyHighlights != null && DailyHighlights.CheckRollover(DateTime.UtcNow))
+                    {
+                        ActiveDailyBucketKey = DailyHighlights.ActiveBucketKey;
+                        ShowToast($"Daily Event rolled over: {DailyEventSelector.FormatBucketDate(ActiveDailyBucketKey)}");
+                    }
+                    if (TierGags != null)
+                    {
+                        TierGags.Step(Mathf.RoundToInt(simDt * 1000f));
+                        if (World != null)
+                        {
+                            World.DamageScale = DamageScale * (TierGags.DamageScalePct / 100f);
+                        }
+                    }
+                    Authority.IsHiddenBehindCover = CoverVolumeResolver.IsLineOfSightBlocked(
+                        Authority.Position,
+                        Player.Position,
+                        CurrentRoom?.Props,
+                        World.IsPropShattered);
                     Authority.Step(simDt, Player.Position, ChaosEnabled);
+                    if (Authority.State == AuthorityState.Chase && ChaosEnabled && TierGags != null)
+                    {
+                        float catchDist = SimVec3.Distance(
+                            new SimVec3(Authority.Position.X, 0f, Authority.Position.Z),
+                            new SimVec3(Player.Position.X, 0f, Player.Position.Z));
+                        if (catchDist <= 1.25f && TierGags.TryTriggerCatchGag(Authority.Profile.AuthorityId, ChaosEnabled, out var gag))
+                        {
+                            if (gag.ShouldRecallBall)
+                            {
+                                World.RecallBall();
+                                SyncVisualsFromWorld();
+                            }
+                            ShowToast($"{Authority.Profile.DisplayName}: {gag.Headline}");
+                        }
+                    }
                     if (World.Ball.IsInFlight && (Authority.State == AuthorityState.Warn || Authority.State == AuthorityState.Chase))
                     {
                         float dist = SimVec3.Distance(
@@ -1842,7 +1880,8 @@ namespace BallKick.Game
                     _shakeTrauma = ReduceMotion ? 0f : Mathf.Max(_shakeTrauma, 0.08f);
                 }
                 bool airHang = Player.IsAirborne && (IsCharging || IsActionSlowMoActive) && _comboArmedThisCharge;
-                Player.Step(moveRight, moveForward, sprint, camFwd, camRight, World.Bounds, CurrentRoom.Props, World.IsPropShattered, Time.deltaTime * ActionSlowMoScale, airHangActive: airHang);
+                float gagSpeedMult = TierGags != null ? (TierGags.MoveSpeedScalePct / 100f) : 1f;
+                Player.Step(moveRight, moveForward, sprint, camFwd, camRight, World.Bounds, CurrentRoom.Props, World.IsPropShattered, Time.deltaTime * ActionSlowMoScale * gagSpeedMult, airHangActive: airHang);
                 if (Player.IsMoving)
                 {
                     if (!IsCharging)
@@ -1894,6 +1933,11 @@ namespace BallKick.Game
 
             if (kickDown && !_awaitingChainInput)
             {
+                if (TierGags != null && TierGags.BlocksKicking)
+                {
+                    ShowToast($"{TierGags.ActiveHeadline} ({Mathf.CeilToInt(TierGags.RemainingMs / 1000f)}s)");
+                    return;
+                }
                 _keyboardCharging = true;
                 _keyboardCharge01 = 0.08f;
                 _comboArmedThisCharge = Player != null && Player.IsAirborne && Player.IsWithinComboKickRadius(World.Ball.Position, World.Ball.IsInFlight);
@@ -2400,6 +2444,15 @@ namespace BallKick.Game
                         if (CurrentPlayMode == GamePlayMode.DailyEvent)
                         {
                             RecordAchievementMetric("dailyEventsCompleted", 1, isCumulativeDelta: true);
+                            DailyHighlights?.RecordRun(new DailyHighlightEntry(
+                                SharedSession != null ? SharedSession.LocalClientId : "local_player",
+                                SharedSession != null ? SharedSession.DisplayName : "You",
+                                WindowController != null ? WindowController.CurrentStage.StageId : "den",
+                                Mathf.RoundToInt(Ledger != null ? Ledger.TotalDamageUsd : 0f),
+                                Ledger != null ? Ledger.LineItems.Count : 0,
+                                Mathf.RoundToInt(World != null ? World.ComboMultiplier : 1f),
+                                SharedStructure != null && SharedStructure.IsCollapsed,
+                                ActiveDailyBucketKey), Config != null && Config.IsTuningDirty);
                         }
                         Trial.CompleteCleared(World.RoundDurationSeconds - World.TimeRemainingSeconds, Ledger.TotalDamageUsd);
                         Progression.RecordRoomClear(Trial.Medal != ParMedal.None);
@@ -2407,6 +2460,18 @@ namespace BallKick.Game
                         ShowToast($"CLEARED! Medal: {Trial.Medal}");
                         break;
                     case SimEventType.RunLost:
+                        if (CurrentPlayMode == GamePlayMode.DailyEvent)
+                        {
+                            DailyHighlights?.RecordRun(new DailyHighlightEntry(
+                                SharedSession != null ? SharedSession.LocalClientId : "local_player",
+                                SharedSession != null ? SharedSession.DisplayName : "You",
+                                WindowController != null ? WindowController.CurrentStage.StageId : "den",
+                                Mathf.RoundToInt(Ledger != null ? Ledger.TotalDamageUsd : 0f),
+                                Ledger != null ? Ledger.LineItems.Count : 0,
+                                Mathf.RoundToInt(World != null ? World.ComboMultiplier : 1f),
+                                SharedStructure != null && SharedStructure.IsCollapsed,
+                                ActiveDailyBucketKey), Config != null && Config.IsTuningDirty);
+                        }
                         Trial.CompleteFailed(Ledger.TotalDamageUsd);
                         Trial.OpenSummary();
                         ShowToast(_selectedMode == TrialMode.MaxDamageIn60s ? $"TIME! ${Ledger.TotalDamageUsd:N0}" : "TIME UP — Press R");
@@ -2605,6 +2670,7 @@ namespace BallKick.Game
         public void RestartDemo()
         {
             EndActionComboSlowMo();
+            TierGags?.Reset();
             World.Reset();
             Player?.Reset(CurrentRoom.TeePosition, SimVec3.Forward);
             _currentAimDirXZ = Vector3.forward;
@@ -2968,14 +3034,58 @@ namespace BallKick.Game
                 _bannerTitleStyle.normal.textColor = prevB;
             }
 
-            // Compact Shared Daily Event Window strip during Daily Event mode.
+            // Compact Shared Daily Event Window strip during Daily Event mode + Highlights toggle.
             if (CurrentPlayMode == GamePlayMode.DailyEvent && WindowController != null && SharedStructure != null && Presence != null)
             {
                 float sw = 476f;
                 float sx = (vw - sw) * 0.5f;
                 DrawRect(new Rect(sx, 84, sw, 26), new Color(0.08f, 0.10f, 0.12f, 0.88f));
                 string wobTag = SharedStructure.IsWobbling ? " • WOBBLING!" : (SharedStructure.IsCollapsed ? " • COLLAPSED!" : string.Empty);
-                GUI.Label(new Rect(sx + 8, 88, sw - 16, 18), $"Shared Room: {WindowController.CurrentStage.DisplayName}  •  {WindowController.RemainingSecondsInt}s  •  HP {SharedStructure.CurrentHpInt}/{SharedStructure.MaxHpInt}{wobTag}  •  Balls {Presence.GetVisibleBalls().Count}/{Presence.MaxVisibleBalls}", _smallStyle);
+                GUI.Label(new Rect(sx + 8, 88, sw - 96, 18), $"Shared Room: {WindowController.CurrentStage.DisplayName} • {WindowController.RemainingSecondsInt}s • HP {SharedStructure.CurrentHpInt}/{SharedStructure.MaxHpInt}{wobTag}", _smallStyle);
+                UiButton(new Rect(sx + sw - 84, 86, 78, 22), _showHighlightsPanel ? "Hide Board" : "Highlights", _buttonStyle, () => _showHighlightsPanel = !_showHighlightsPanel);
+
+                if (_showHighlightsPanel && DailyHighlights != null)
+                {
+                    float hw = 360f;
+                    float hx = (vw - hw) * 0.5f;
+                    float hy = 114f;
+                    var list = DailyHighlights.GetHighlights();
+                    float hh = list.Count == 0 ? 58f : (36f + Mathf.Min(5, list.Count) * 20f);
+                    DrawRect(new Rect(hx - 2, hy - 2, hw + 4, hh + 4), Palette.HudAccentGold);
+                    DrawRect(new Rect(hx, hy, hw, hh), new Color(0.07f, 0.08f, 0.10f, 0.96f));
+                    GUI.Label(new Rect(hx + 10, hy + 6, hw - 20, 18), $"DAILY EVENT HIGHLIGHTS ({DailyEventSelector.FormatBucketDate(DailyHighlights.ActiveBucketKey)})", _headerStyle);
+                    if (list.Count == 0)
+                    {
+                        GUI.Label(new Rect(hx + 10, hy + 28, hw - 20, 22), DailyHighlights.BuildEmptyStateMessage(), _smallStyle);
+                    }
+                    else
+                    {
+                        for (int hi = 0; hi < Mathf.Min(5, list.Count); hi++)
+                        {
+                            var h = list[hi];
+                            string straw = h.IsFinalStraw ? " ★" : "";
+                            GUI.Label(new Rect(hx + 12, hy + 28 + hi * 20, hw - 24, 18), $"{hi + 1}. {h.DisplayName}{straw}  —  ${h.DamageUsd:N0} ({h.PropsBroken} props)", _receiptStyle);
+                        }
+                    }
+                }
+            }
+
+            // Cover cool-off & active authority tier gag indicators.
+            if (CurrentScreen == AppScreen.Playing && Authority != null && Authority.IsHiddenBehindCover && Authority.HeatPct > 0)
+            {
+                float cw = 260f;
+                float cx = (vw - cw) * 0.5f;
+                DrawRect(new Rect(cx - 2, 168, cw + 4, 28), Palette.TvScreenGlow);
+                DrawRect(new Rect(cx, 170, cw, 24), new Color(0.06f, 0.10f, 0.12f, 0.94f));
+                GUI.Label(new Rect(cx + 8, 172, cw - 16, 20), $"HIDDEN • COOLING OFF ({Authority.HeatPct}%)", _smallStyle);
+            }
+            if (CurrentScreen == AppScreen.Playing && TierGags != null && TierGags.ActiveGag != AuthorityTierGagKind.None)
+            {
+                float gw = 290f;
+                float gx = (vw - gw) * 0.5f;
+                DrawRect(new Rect(gx - 2, 200, gw + 4, 28), Palette.HudDangerRed);
+                DrawRect(new Rect(gx, 202, gw, 24), new Color(0.14f, 0.06f, 0.06f, 0.94f));
+                GUI.Label(new Rect(gx + 8, 204, gw - 16, 20), $"{TierGags.ActiveHeadline} ({Mathf.CeilToInt(TierGags.RemainingMs / 1000f)}s)", _smallStyle);
             }
 
             // Backtick / F1 Keyboard DevOverlay backed by IRoomTriggerBus.
