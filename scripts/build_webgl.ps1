@@ -47,4 +47,8 @@ if ($code -ne 0) {
     throw "WebGL build failed with exit code $code"
 }
 Write-Host "[build_webgl] OK! Output ready at $OutDir"
-Write-Host "[build_webgl] Deploy to Cloudflare Pages: npx wrangler pages deploy Builds/WebGL --project-name ball-kick-web"
+node (Join-Path $PSScriptRoot "prepare_cf_pages.mjs")
+if ($LASTEXITCODE -ne 0) {
+    throw "Cloudflare Pages packaging failed with exit code $LASTEXITCODE"
+}
+Write-Host "[build_webgl] Deploy to Cloudflare Pages: npx wrangler pages deploy Builds/WebGL-cf --project-name ball-kick-web --branch staging"
