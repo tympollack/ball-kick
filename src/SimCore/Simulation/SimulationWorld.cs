@@ -227,6 +227,42 @@ namespace BallKick.SimCore.Simulation
             return true;
         }
 
+        /// <summary>
+        /// Fires an airborne combo volley from the live ball's current mid-air position
+        /// without resetting it to the tee, boosting combo multiplier and volley snap speed.
+        /// </summary>
+        public bool ApplyAerialComboKick(KickCommand command, int bonusMultiplierInt = 1)
+        {
+            if (RunState == RunState.Won || RunState == RunState.Lost || !_ball.IsInFlight)
+            {
+                return false;
+            }
+            if (command.IsCancelled)
+            {
+                Emit(SimEventType.KickCancelled, null, _ball.Position, 0f, ComboMultiplier, 0);
+                return false;
+            }
+            if (RunState == RunState.Ready)
+            {
+                StartRun();
+            }
+
+            SimVec3 origin = _ball.Position;
+            SimVec3 launchVel = BallPhysicsModel.ComputeLaunchVelocity(command, BallConfig) * 1.18f;
+            launchVel = ActiveModifiers.OnLaunch(launchVel, isSkillCheckOrSkinTriggered: ActiveModifiers.ActiveModifiers.Count > 0);
+            SimVec3 spin = command.SpinVec * 9.5f;
+            _ball = new BallState(origin, launchVel, spin, true, 0f, 0f);
+            _activeKickId = command.KickId;
+            KicksTaken += 1;
+            HasPriorSetupKick = true;
+            int bonus = bonusMultiplierInt < 1 ? 1 : bonusMultiplierInt;
+            ComboMultiplier += bonus;
+            if (ComboMultiplier > PeakComboMultiplier) PeakComboMultiplier = ComboMultiplier;
+
+            Emit(SimEventType.KickLaunched, null, origin, launchVel.Magnitude, ComboMultiplier, 0, command.KickId);
+            return true;
+        }
+
         public void ApplyBankPhysicsTuning(BankPhysicsTuning tuning)
         {
             ActiveBankTuning = tuning;

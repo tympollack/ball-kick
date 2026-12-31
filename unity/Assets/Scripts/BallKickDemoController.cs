@@ -96,6 +96,7 @@ namespace BallKick.Game
         private Vector3 _currentAimDirXZ = Vector3.forward;
         private AppScreen _settingsReturnScreen = AppScreen.MainMenu;
         private bool _showTuningDrawer;
+        private bool _comboArmedThisCharge;
         private string _activeSmackBanner = string.Empty;
         private float _smackBannerTimer;
         private int _smackBannerScalePct = 100;
@@ -1151,7 +1152,12 @@ namespace BallKick.Game
 
                 if (Player != null)
                 {
-                    Player.Step(moveRight, moveForward, sprint, camFwd, camRight, World.Bounds, CurrentRoom.Props, World.IsPropShattered, Time.deltaTime);
+                    if (kb.spaceKey.wasPressedThisFrame && Player.TryJump())
+                    {
+                        _shakeTrauma = ReduceMotion ? 0f : Mathf.Max(_shakeTrauma, 0.08f);
+                    }
+                    bool airHang = Player.IsAirborne && IsCharging && _comboArmedThisCharge;
+                    Player.Step(moveRight, moveForward, sprint, camFwd, camRight, World.Bounds, CurrentRoom.Props, World.IsPropShattered, Time.deltaTime, airHangActive: airHang);
                     if (Player.IsMoving)
                     {
                         if (!IsCharging)
@@ -1167,12 +1173,13 @@ namespace BallKick.Game
                 if (kb.eKey.isPressed) spinDelta += 1f;
                 CurrentSpin = Mathf.Clamp(CurrentSpin + spinDelta * Time.deltaTime * 1.6f, -1f, 1f);
 
-                if (kb.spaceKey.wasPressedThisFrame)
+                if (kb.kKey.wasPressedThisFrame)
                 {
                     _keyboardCharging = true;
                     _keyboardCharge01 = 0.08f;
+                    _comboArmedThisCharge = Player != null && Player.IsAirborne && Player.IsWithinComboKickRadius(World.Ball.Position, World.Ball.IsInFlight);
                     var ctx = LiveBallEligibilityGate.Evaluate(World.GetEligibilitySnapshot(), LiveBallGate, out var gateReason);
-                    if (ctx == KickContext.LiveBallSkillCheck && SkillCheck != null && SkillCheck.Begin(gateReason, chaosEnabled: true))
+                    if ((_comboArmedThisCharge || ctx == KickContext.LiveBallSkillCheck) && SkillCheck != null && SkillCheck.Begin(gateReason == LiveBallTriggerReason.None ? LiveBallTriggerReason.Airborne : gateReason, chaosEnabled: true))
                     {
                         World.KickTelemetry.Record(KickTelemetryEventKind.SkillCheckOpened, 0, SkillCheck.CurrentTier.TierId, 0, 0, ReleasePayloadKind.None, gateReason);
                     }
@@ -1181,7 +1188,7 @@ namespace BallKick.Game
                         StationaryCharge?.Begin();
                     }
                 }
-                if (_keyboardCharging && kb.spaceKey.isPressed)
+                if (_keyboardCharging && kb.kKey.isPressed)
                 {
                     int deltaMs = Mathf.RoundToInt(Time.deltaTime * 1000f);
                     if (SkillCheck != null && SkillCheck.IsActive)
@@ -1199,15 +1206,18 @@ namespace BallKick.Game
                     if (kb.escapeKey.wasPressedThisFrame)
                     {
                         _keyboardCharging = false;
+                        _comboArmedThisCharge = false;
                         SkillCheck?.Reset();
                         StationaryCharge?.Cancel();
                         IsInCancelZone = false;
                         ShowToast("Kick cancelled");
                     }
                 }
-                if (_keyboardCharging && kb.spaceKey.wasReleasedThisFrame)
+                if (_keyboardCharging && kb.kKey.wasReleasedThisFrame)
                 {
                     _keyboardCharging = false;
+                    bool fireAerial = _comboArmedThisCharge && World.Ball.IsInFlight;
+                    _comboArmedThisCharge = false;
                     var cmd = BuildCurrentKeyboardKick(cancelled: false, consumeId: true);
                     if (SkillCheck != null && SkillCheck.IsActive)
                     {
@@ -1219,7 +1229,17 @@ namespace BallKick.Game
                         var outcome = StationaryCharge != null ? StationaryCharge.Release() : default;
                         World.KickTelemetry.Record(KickTelemetryEventKind.KickStationaryCharged, 0, 0, outcome.PowerPct, 0, ReleasePayloadKind.None, LiveBallTriggerReason.None);
                     }
-                    World.ApplyKick(cmd);
+                    if (fireAerial)
+                    {
+                        int bonus = Config != null ? Config.PlayerMove.AirComboBonusMultiplierInt : 1;
+                        World.ApplyAerialComboKick(cmd, bonusMultiplierInt: bonus);
+                        _avatarRig?.TriggerKickSwing(aerial: true);
+                        ShowToast($"AIR COMBO! ({World.ComboMultiplier}x)");
+                    }
+                    else
+                    {
+                        World.ApplyKick(cmd);
+                    }
                     ProcessSimEvents(World.DrainEvents());
                     CurrentCharge01 = 0f;
                     IsInCancelZone = false;
@@ -1260,9 +1280,14 @@ namespace BallKick.Game
             if (pointerDown && !_pointerCharging && !IsPointerOverOverlay(pointerPos))
             {
                 _pointerCharging = true;
+                _comboArmedThisCharge = Player != null && Player.IsAirborne && Player.IsWithinComboKickRadius(World.Ball.Position, World.Ball.IsInFlight);
                 _dragStartScreen = pointerPos;
                 _currentPointerDrag = Vector2.zero;
                 _dragAim?.BeginDrag(pointerPos.x, pointerPos.y, Screen.height);
+                if (_comboArmedThisCharge && SkillCheck != null)
+                {
+                    SkillCheck.Begin(LiveBallTriggerReason.Airborne, chaosEnabled: true);
+                }
                 IsInCancelZone = true;
                 CurrentCharge01 = 0f;
             }
@@ -1270,8 +1295,10 @@ namespace BallKick.Game
             if (_pointerCharging && (rightCancel || escCancel))
             {
                 _pointerCharging = false;
+                _comboArmedThisCharge = false;
                 _currentPointerDrag = Vector2.zero;
                 _dragAim?.Cancel();
+                SkillCheck?.Reset();
                 CurrentCharge01 = 0f;
                 IsInCancelZone = false;
                 ShowToast("Kick cancelled");
@@ -1280,6 +1307,10 @@ namespace BallKick.Game
             {
                 _currentPointerDrag = pointerPos - _dragStartScreen;
                 _dragAim?.UpdateDrag(pointerPos.x, pointerPos.y);
+                if (SkillCheck != null && SkillCheck.IsActive)
+                {
+                    SkillCheck.AdvanceMs(Mathf.RoundToInt(Time.deltaTime * 1000f));
+                }
                 var preview = _dragAim != null
                     ? _dragAim.Preview(camFwd, camRight, CurrentSpin, 0)
                     : _kickBuilder.PreviewFromDrag(_currentPointerDrag.x, _currentPointerDrag.y, CurrentSpin, explicitCancel: false, 0);
@@ -1296,6 +1327,8 @@ namespace BallKick.Game
             else if (_pointerCharging && pointerUp)
             {
                 _pointerCharging = false;
+                bool fireAerial = _comboArmedThisCharge && World.Ball.IsInFlight;
+                _comboArmedThisCharge = false;
                 _currentPointerDrag = Vector2.zero;
                 var cmd = _dragAim != null
                     ? _dragAim.Release(pointerPos.x, pointerPos.y, camFwd, camRight, CurrentSpin, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), _kickCounter++)
@@ -1303,11 +1336,27 @@ namespace BallKick.Game
                 if (!cmd.IsCancelled)
                 {
                     _currentAimDirXZ = new Vector3(cmd.AimDir.X, 0f, cmd.AimDir.Z).normalized;
-                    World.ApplyKick(cmd);
+                    if (SkillCheck != null && SkillCheck.IsActive)
+                    {
+                        var outcome = SkillCheck.Release(chaosEnabled: true);
+                        ApplySkillCheckOutcome(outcome);
+                    }
+                    if (fireAerial)
+                    {
+                        int bonus = Config != null ? Config.PlayerMove.AirComboBonusMultiplierInt : 1;
+                        World.ApplyAerialComboKick(cmd, bonusMultiplierInt: bonus);
+                        _avatarRig?.TriggerKickSwing(aerial: true);
+                        ShowToast($"AIR COMBO! ({World.ComboMultiplier}x)");
+                    }
+                    else
+                    {
+                        World.ApplyKick(cmd);
+                    }
                     ProcessSimEvents(World.DrainEvents());
                 }
                 else
                 {
+                    SkillCheck?.Reset();
                     ShowToast("Cancelled (short drag)");
                 }
                 CurrentCharge01 = 0f;
@@ -1887,7 +1936,7 @@ namespace BallKick.Game
                 {
                     World?.SpawnLiveBouncingBall(new SimVec3(1.5f, 3.2f, 2.5f));
                     Config.MarkTuningDirty();
-                    ShowToast("Live ball spawned! Hold Space");
+                    ShowToast("Live ball spawned! Jump + LMB/K!");
                 }
                 if (GUI.Button(new Rect(166, 386, 136, 24), LiveBallGate.Enabled ? "Gate: ON" : "Gate: OFF", _buttonStyle))
                 {
@@ -1963,9 +2012,23 @@ namespace BallKick.Game
                 _bannerTitleStyle.normal.textColor = prevB;
             }
 
+            // Glowing Air Combo indicator when jumping within radius of a live ball!
+            if (CurrentScreen == AppScreen.Playing && Player != null && Player.IsAirborne && Player.IsWithinComboKickRadius(World.Ball.Position, World.Ball.IsInFlight))
+            {
+                float cw = 290f;
+                float cx = (vw - cw) * 0.5f;
+                float cy = vh * 0.62f;
+                DrawRect(new Rect(cx - 2, cy - 2, cw + 4, 34), Palette.HudSuccessGreen);
+                DrawRect(new Rect(cx, cy, cw, 30), new Color(0.08f, 0.09f, 0.07f, 0.92f));
+                Color prevC = _headerStyle.normal.textColor;
+                _headerStyle.normal.textColor = Palette.HudSuccessGreen;
+                GUI.Label(new Rect(cx, cy + 4, cw, 22), "AIR COMBO READY! (LMB / K)", _headerStyle);
+                _headerStyle.normal.textColor = prevC;
+            }
+
             // Bottom control hint.
-            DrawRect(new Rect((vw - 780) * 0.5f, vh - 34, 780, 24), new Color(0.08f, 0.07f, 0.06f, 0.90f));
-            GUI.Label(new Rect((vw - 780) * 0.5f, vh - 33, 780, 22), "WASD/Arrows Move (Shift Sprint)  •  Hold LMB + Drag (or Space) Kick  •  Q/E Spin  •  RMB/Esc Cancel  •  C Recall  •  1/2/3 Rooms  •  R Reset", _smallStyle);
+            DrawRect(new Rect((vw - 880) * 0.5f, vh - 34, 880, 24), new Color(0.08f, 0.07f, 0.06f, 0.90f));
+            GUI.Label(new Rect((vw - 880) * 0.5f, vh - 33, 880, 22), "WASD Move (Shift Sprint)  •  Space Jump  •  LMB+Drag / K Kick (Mid-Air near ball = COMBO!)  •  Q/E Spin  •  C Recall  •  R Reset", _smallStyle);
 
             if (_toastTimer > 0f && !string.IsNullOrEmpty(_lastToast))
             {

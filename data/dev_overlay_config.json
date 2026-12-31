@@ -14,7 +14,12 @@
     "sprintSpeedCmPerSec": 660,
     "playerRadiusCm": 34,
     "ballFollowOffsetCm": 58,
-    "wallMarginCm": 12
+    "wallMarginCm": 12,
+    "jumpVelocityCmPerSec": 720,
+    "gravityCmPerSec2": 1950,
+    "comboKickRadiusCm": 260,
+    "airHangGravityPct": 35,
+    "airComboBonusMultiplierInt": 1
   },
   "tabs": [
     {
