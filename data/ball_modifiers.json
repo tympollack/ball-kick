@@ -1,0 +1,64 @@
+{
+  "schemaVersion": "1.0.0",
+  "modifiers": [
+    {
+      "modifierId": "ballistic_drive",
+      "label": "Ballistic Drive",
+      "triggerSource": "skill_check_or_skin",
+      "speedMultiplierPct": 135,
+      "dragMultiplierPct": 55,
+      "massMultiplierPct": 100,
+      "knockbackMultiplierPct": 105,
+      "pierceCount": 3,
+      "pierceSpeedRetentionPct": 88,
+      "explosiveRadiusCm": 0,
+      "explosiveImpulsePct": 0,
+      "fuseBounces": 0,
+      "maxChainDepth": 0,
+      "sfxTag": "sfx_kick_ballistic",
+      "assetKey": "ball.rim.ballistic"
+    },
+    {
+      "modifierId": "armored_heavy",
+      "label": "Armored Heavy",
+      "triggerSource": "skill_check_or_skin",
+      "speedMultiplierPct": 95,
+      "dragMultiplierPct": 105,
+      "massMultiplierPct": 240,
+      "knockbackMultiplierPct": 220,
+      "pierceCount": 0,
+      "pierceSpeedRetentionPct": 100,
+      "explosiveRadiusCm": 0,
+      "explosiveImpulsePct": 0,
+      "fuseBounces": 0,
+      "maxChainDepth": 0,
+      "sfxTag": "sfx_impact_armored_low",
+      "assetKey": "ball.rim.armored"
+    },
+    {
+      "modifierId": "explosive_release",
+      "label": "Explosive Release",
+      "triggerSource": "skill_check_or_skin",
+      "speedMultiplierPct": 105,
+      "dragMultiplierPct": 100,
+      "massMultiplierPct": 120,
+      "knockbackMultiplierPct": 150,
+      "pierceCount": 0,
+      "pierceSpeedRetentionPct": 100,
+      "explosiveRadiusCm": 165,
+      "explosiveImpulsePct": 130,
+      "fuseBounces": 2,
+      "maxChainDepth": 0,
+      "sfxTag": "sfx_blast_cartoon_puff",
+      "assetKey": "ball.rim.explosive"
+    }
+  ],
+  "unlocks": [
+    { "id": "ballistic_drive", "kind": "modifier", "requiredClears": 0, "requiredMedals": 0 },
+    { "id": "armored_heavy", "kind": "modifier", "requiredClears": 2, "requiredMedals": 1 },
+    { "id": "explosive_release", "kind": "modifier", "requiredClears": 3, "requiredMedals": 2 },
+    { "id": "skin_classic_coral", "kind": "cosmetic", "requiredClears": 0, "requiredMedals": 0 },
+    { "id": "skin_electric_cyan", "kind": "cosmetic", "requiredClears": 1, "requiredMedals": 1 },
+    { "id": "skin_gold_champ", "kind": "cosmetic", "requiredClears": 3, "requiredMedals": 3 }
+  ]
+}

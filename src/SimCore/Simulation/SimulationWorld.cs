@@ -5,6 +5,7 @@ using BallKick.SimCore.Clock;
 using BallKick.SimCore.Commands;
 using BallKick.SimCore.Materials;
 using BallKick.SimCore.Math;
+using BallKick.SimCore.Modifiers;
 using BallKick.SimCore.Random;
 
 namespace BallKick.SimCore.Simulation
@@ -35,6 +36,8 @@ namespace BallKick.SimCore.Simulation
         public IDeterministicRng Rng { get; }
         public SurfaceMaterialMatrix Materials { get; }
         public BallPhysicsConfig BallConfig { get; }
+        public BallModifierPipeline ActiveModifiers { get; } = new BallModifierPipeline();
+        public float DamageScale { get; set; } = 1.0f;
         public RoomBounds Bounds { get; }
         public SimVec3 TeePosition { get; }
         public float RoundDurationSeconds { get; }
@@ -158,6 +161,7 @@ namespace BallKick.SimCore.Simulation
             KicksTaken = 0;
             _activeKickId = 0;
             TimeRemainingSeconds = RoundDurationSeconds;
+            ActiveModifiers.ResetFlightState();
             _ball = new BallState(TeePosition, SimVec3.Zero, SimVec3.Zero, false, 0f, 0f);
         }
 
@@ -194,6 +198,7 @@ namespace BallKick.SimCore.Simulation
             }
 
             SimVec3 launchVel = BallPhysicsModel.ComputeLaunchVelocity(command, BallConfig);
+            launchVel = ActiveModifiers.OnLaunch(launchVel, isSkillCheckOrSkinTriggered: ActiveModifiers.ActiveModifiers.Count > 0);
             SimVec3 spin = command.SpinVec * 8.0f;
             _ball = new BallState(TeePosition, launchVel, spin, true, 0f, 0f);
             _activeKickId = command.KickId;
@@ -206,6 +211,7 @@ namespace BallKick.SimCore.Simulation
 
         public void RecallBall()
         {
+            ActiveModifiers.ResetFlightState();
             _ball = new BallState(TeePosition, SimVec3.Zero, SimVec3.Zero, false, 0f, 0f);
             ComboMultiplier = 0;
             Emit(SimEventType.BallRecalled, null, TeePosition, 0f, 0, 0);
@@ -289,9 +295,11 @@ namespace BallKick.SimCore.Simulation
             }
 
             var points = new List<SimVec3>(maxPoints);
+            var modParams = ActiveModifiers.ComputeEffectiveParams(isSkillCheckOrSkinTriggered: ActiveModifiers.ActiveModifiers.Count > 0);
             SimVec3 pos = TeePosition;
-            SimVec3 vel = BallPhysicsModel.ComputeLaunchVelocity(command, BallConfig);
+            SimVec3 vel = BallPhysicsModel.ComputeLaunchVelocity(command, BallConfig) * (modParams.SpeedMultiplierPct / 100f);
             SimVec3 spin = command.SpinVec * 8.0f;
+            float effectiveDrag = BallConfig.AirDrag * (modParams.DragMultiplierPct / 100f);
             float dt = Clock.FixedDeltaSeconds;
             int bounces = 0;
 
@@ -304,7 +312,7 @@ namespace BallKick.SimCore.Simulation
 
                 SimVec3 accel = BallPhysicsModel.ComputeMagnusAcceleration(vel, spin, BallConfig);
                 accel = new SimVec3(accel.X, accel.Y - BallConfig.GravityMps2, accel.Z);
-                vel = (vel + (accel * dt)) * System.Math.Max(0f, 1f - (BallConfig.AirDrag * dt));
+                vel = (vel + (accel * dt)) * System.Math.Max(0f, 1f - (effectiveDrag * dt));
                 spin *= System.Math.Max(0f, 1f - (BallConfig.SpinDecay * dt));
                 pos += vel * dt;
 
@@ -431,15 +439,22 @@ namespace BallKick.SimCore.Simulation
             float flightSec = _ball.FlightSeconds + dt;
             float restSec = _ball.RestSeconds;
 
+            var modParams = ActiveModifiers.ComputeEffectiveParams(isSkillCheckOrSkinTriggered: ActiveModifiers.ActiveModifiers.Count > 0);
+            float effectiveDrag = BallConfig.AirDrag * (modParams.DragMultiplierPct / 100f);
+
             SimVec3 accel = BallPhysicsModel.ComputeMagnusAcceleration(vel, spin, BallConfig);
             accel = new SimVec3(accel.X, accel.Y - BallConfig.GravityMps2, accel.Z);
-            vel = (vel + (accel * dt)) * System.Math.Max(0f, 1f - (BallConfig.AirDrag * dt));
+            vel = (vel + (accel * dt)) * System.Math.Max(0f, 1f - (effectiveDrag * dt));
             spin *= System.Math.Max(0f, 1f - (BallConfig.SpinDecay * dt));
             pos += vel * dt;
 
             // Room bounds collisions (shared with PredictAimArc).
             float r = BallConfig.RadiusMeters;
-            ResolveRoomBounds(ref pos, ref vel, dt, emitEvents: true);
+            bool bouncedRoom = ResolveRoomBounds(ref pos, ref vel, dt, emitEvents: true);
+            if (bouncedRoom && ActiveModifiers.ActiveModifiers.Count > 0 && ActiveModifiers.OnBounce())
+            {
+                TriggerExplosion(pos, modParams);
+            }
 
             // Prop AABB vs sphere collisions.
             for (int i = 0; i < _definitions.Count; i++)
@@ -460,44 +475,53 @@ namespace BallKick.SimCore.Simulation
                 float totalSpeed = vel.Magnitude;
                 var mat = Materials.Get(prop.MaterialId);
 
-                float breakSpeed = prop.BreakSpeedMps ?? mat.ShatterSpeedMps;
-                if (prop.IsBreakable && totalSpeed >= breakSpeed)
+                // Armored heavy kicks and DamageScale lower effective break threshold and boost impact.
+                float damageScale = SimVec3.ClampFloat(DamageScale, 0.25f, 2.0f);
+                float armorFactor = modParams.MassMultiplierPct > 100 ? (modParams.MassMultiplierPct / 130f) : 1.0f;
+                float effectiveSpeed = totalSpeed * (modParams.KnockbackMultiplierPct / 100f) * damageScale;
+                float baseBreakSpeed = prop.BreakSpeedMps ?? mat.ShatterSpeedMps;
+                float breakSpeed = baseBreakSpeed / (armorFactor * damageScale);
+                bool isBrittle = mat.Id == "glass" || mat.Id == "ceramic" || mat.Id == "porcelain" || mat.Id == "plastic";
+
+                if (prop.IsBreakable && (totalSpeed >= breakSpeed || effectiveSpeed >= baseBreakSpeed * 1.15f))
                 {
-                    _shattered[i] = true;
-                    ComboMultiplier += 1;
-                    if (ComboMultiplier > PeakComboMultiplier) PeakComboMultiplier = ComboMultiplier;
+                    BreakPropAtIndex(i, effectiveSpeed);
 
-                    int costDelta = prop.ReplacementCostCents * ComboMultiplier;
-                    TotalCostCents += costDelta;
-
-                    if (mat.PassThroughOnShatter)
+                    bool pierced = ActiveModifiers.OnImpactEntity(isBrittle, ref vel, out _);
+                    if (!pierced)
                     {
-                        vel *= mat.ShatterSpeedRetention;
+                        if (mat.PassThroughOnShatter || modParams.MassMultiplierPct >= 180)
+                        {
+                            // Heavy armored balls plow straight through shattered props.
+                            float retain = modParams.MassMultiplierPct >= 180 ? 0.86f : mat.ShatterSpeedRetention;
+                            vel *= retain;
+                        }
+                        else
+                        {
+                            vel = Reflect(vel, normal, mat.Restitution) * mat.ShatterSpeedRetention;
+                            pos = closest + (normal * (r + 0.01f));
+                        }
                     }
-                    else
-                    {
-                        vel = Reflect(vel, normal, mat.Restitution) * mat.ShatterSpeedRetention;
-                        pos = closest + (normal * (r + 0.01f));
-                    }
 
-                    Emit(SimEventType.PropShattered, prop.PropId, prop.Center, totalSpeed, ComboMultiplier, costDelta, _activeKickId);
-
-                    if (RunState == RunState.Running && GetShatteredCount() >= _breakableTotal)
+                    if (modParams.ExplosiveRadiusCm > 0 && !ActiveModifiers.FuseDetonated && ActiveModifiers.OnFuseExpire(out _, out _))
                     {
-                        RunState = RunState.Won;
-                        Emit(SimEventType.RunWon, null, pos, totalSpeed, ComboMultiplier, 0);
+                        TriggerExplosion(prop.Center, modParams);
                     }
                 }
                 else
                 {
                     pos = closest + (normal * (r + 0.005f));
                     vel = Reflect(vel, normal, mat.Restitution);
-                    // Non-breakable sofa/walls add a satisfying spin kick.
                     if (mat.Id == "fabric")
                     {
                         spin = new SimVec3(spin.X, spin.Y + (0.6f * mat.SpinGrip), spin.Z);
                     }
                     Emit(SimEventType.PropBounced, prop.PropId, closest, impactSpeed, ComboMultiplier, 0);
+
+                    if (modParams.ExplosiveRadiusCm > 0 && !ActiveModifiers.FuseDetonated && ActiveModifiers.OnFuseExpire(out _, out _))
+                    {
+                        TriggerExplosion(closest, modParams);
+                    }
                 }
             }
 
@@ -521,6 +545,60 @@ namespace BallKick.SimCore.Simulation
             if (outOfBounds || restSec >= BallConfig.RestRecallSeconds || flightSec >= BallConfig.MaxFlightRecallSeconds)
             {
                 RecallBall();
+            }
+        }
+
+        private void BreakPropAtIndex(int index, float impactSpeed)
+        {
+            if (_shattered[index]) return;
+            var prop = _definitions[index];
+            _shattered[index] = true;
+            ComboMultiplier += 1;
+            if (ComboMultiplier > PeakComboMultiplier) PeakComboMultiplier = ComboMultiplier;
+
+            int costDelta = prop.ReplacementCostCents * ComboMultiplier;
+            TotalCostCents += costDelta;
+            Emit(SimEventType.PropShattered, prop.PropId, prop.Center, impactSpeed, ComboMultiplier, costDelta, _activeKickId);
+
+            if (RunState == RunState.Running && GetShatteredCount() >= _breakableTotal)
+            {
+                RunState = RunState.Won;
+                Emit(SimEventType.RunWon, null, prop.Center, impactSpeed, ComboMultiplier, 0, _activeKickId);
+            }
+        }
+
+        private void TriggerExplosion(SimVec3 origin, EffectiveBallParams modParams)
+        {
+            float damageScale = SimVec3.ClampFloat(DamageScale, 0.25f, 2.0f);
+            float radiusM = (modParams.ExplosiveRadiusCm / 100f) * damageScale;
+            float baseImpulse = 16f * (modParams.ExplosiveImpulsePct / 100f) * damageScale;
+            Emit(SimEventType.ExplosionDetonated, null, origin, radiusM, ComboMultiplier, 0, _activeKickId);
+
+            var nodes = new List<ExplosiveHazardNode>();
+            var indexById = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int i = 0; i < _definitions.Count; i++)
+            {
+                if (_shattered[i] || !_definitions[i].IsBreakable) continue;
+                var prop = _definitions[i];
+                nodes.Add(new ExplosiveHazardNode(prop.PropId, prop.Center, triggerRadiusMeters: 0f));
+                indexById[prop.PropId] = i;
+            }
+
+            // Direct shockwave only for standard breakable props (volatile chain hazards can opt in later).
+            var hits = BallModifierPipeline.ResolveChainDetonations(
+                origin,
+                radiusM,
+                baseImpulse,
+                nodes,
+                maxChainDepth: 0,
+                maxDetonationsPerFrame: 12);
+
+            for (int i = 0; i < hits.Count; i++)
+            {
+                if (indexById.TryGetValue(hits[i].HazardId, out int propIdx))
+                {
+                    BreakPropAtIndex(propIdx, hits[i].ImpulseMagnitude);
+                }
             }
         }
 

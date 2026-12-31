@@ -2,8 +2,11 @@ using System;
 using System.Collections.Generic;
 using BallKick.SimCore.Commands;
 using BallKick.SimCore.Destruction;
+using BallKick.SimCore.Hazards;
 using BallKick.SimCore.Levels;
 using BallKick.SimCore.Math;
+using BallKick.SimCore.Modifiers;
+using BallKick.SimCore.Progression;
 using BallKick.SimCore.Scoring;
 using BallKick.SimCore.Simulation;
 using BallKick.SimCore.Trials;
@@ -28,7 +31,12 @@ namespace BallKick.Game
         public DestructionSolver Solver { get; private set; }
         public DestructionLedgerReducer Ledger { get; private set; }
         public TimeTrialSessionController Trial { get; private set; }
+        public BallModifierPipeline Modifiers { get; private set; }
+        public FenceBirdFlock BackyardBirds { get; private set; }
+        public LoadoutProgression Progression { get; private set; }
         public RoomDefinition CurrentRoom { get; private set; }
+        public string ActiveModifierPreset { get; private set; } = "plain";
+        public float DamageScale { get; set; } = 1.0f;
         public int CurrentRoomIndex { get; private set; }
         public bool ReduceMotion { get; set; }
         public bool IsCharging { get; private set; }
@@ -49,7 +57,15 @@ namespace BallKick.Game
         private readonly Dictionary<string, GameObject> _propObjects = new Dictionary<string, GameObject>();
         private readonly Dictionary<string, Material> _shardMaterials = new Dictionary<string, Material>();
         private readonly List<GameObject> _arcDots = new List<GameObject>();
+        private readonly List<GameObject> _birdVisuals = new List<GameObject>();
         private readonly List<ShardInstance> _shardPool = new List<ShardInstance>();
+        private Renderer _ballRimRenderer;
+        private Material _ballRimMat;
+        private GameObject _shockwaveRing;
+        private Material _shockwaveMat;
+        private float _shockwaveTimer;
+        private float _shockwaveDuration = 0.42f;
+        private float _shockwaveMaxDiameter = 5.6f;
         private readonly List<Material> _runtimeMaterials = new List<Material>();
         private readonly List<Material> _roomMaterials = new List<Material>();
         private readonly HoldAimKickBuilder _kickBuilder = new HoldAimKickBuilder(cancelThreshold: 0.08f, maxDragUnits: 165f);
@@ -167,11 +183,21 @@ namespace BallKick.Game
             Solver = new DestructionSolver(maxActiveDebris: ShardPoolSize);
             Ledger = new DestructionLedgerReducer(maxMultiplier: 5.0f);
             Trial = new TimeTrialSessionController(_rooms[0].RoomId, _selectedMode, _rooms[0].Par);
+            Modifiers = new BallModifierPipeline();
+            Progression = new LoadoutProgression();
+            BackyardBirds = new FenceBirdFlock(new[]
+            {
+                new FenceBird("bird_0", new SimVec3(-1.8f, 2.68f, 7.65f)),
+                new FenceBird("bird_1", new SimVec3(-0.6f, 2.68f, 7.65f)),
+                new FenceBird("bird_2", new SimVec3(0.6f, 2.68f, 7.65f)),
+                new FenceBird("bird_3", new SimVec3(1.8f, 2.68f, 7.65f)),
+            });
 
             SetupLightingAndCamera();
             BuildBallVisual();
             BuildAimArcDots();
             BuildShardPool();
+            BuildShockwaveRing();
             LoadRoom(0, _selectedMode);
         }
 
@@ -202,6 +228,72 @@ namespace BallKick.Game
             if (_whiteTex != null) Destroy(_whiteTex);
         }
 
+        public void SetModifierPreset(string preset)
+        {
+            ActiveModifierPreset = preset ?? "plain";
+            Modifiers.Clear();
+            Color rimColor = Palette.KickballStripe;
+            if (ActiveModifierPreset == "ballistic")
+            {
+                Modifiers.AddModifier(BallModifierConfig.CreateBallisticDrive());
+                rimColor = Palette.TvScreenGlow;
+            }
+            else if (ActiveModifierPreset == "armored")
+            {
+                Modifiers.AddModifier(BallModifierConfig.CreateArmoredHeavy());
+                rimColor = Palette.HudAccentGold;
+            }
+            else if (ActiveModifierPreset == "explosive")
+            {
+                Modifiers.AddModifier(BallModifierConfig.CreateExplosiveRelease());
+                rimColor = Palette.ConeOrange;
+            }
+            if (_ballRimMat != null)
+            {
+                if (_ballRimMat.HasProperty("_BaseColor")) _ballRimMat.SetColor("_BaseColor", rimColor);
+                if (_ballRimMat.HasProperty("_Color")) _ballRimMat.SetColor("_Color", rimColor);
+            }
+            ApplyModifierToWorldConfig();
+            ShowToast($"Ball Mod: {ActiveModifierPreset.ToUpperInvariant()}");
+        }
+
+        private void BuildShockwaveRing()
+        {
+            _shockwaveRing = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            _shockwaveRing.name = "ShockwaveRing";
+            _shockwaveRing.transform.SetParent(_worldRoot, false);
+            Destroy(_shockwaveRing.GetComponent<Collider>());
+            _shockwaveMat = MakeLitMat("ShockwaveOrange", new Color(Palette.ConeOrange.r, Palette.ConeOrange.g, Palette.ConeOrange.b, 0.55f), smoothness: 0.4f, transparent: true, emission: Palette.ConeOrange * 0.9f);
+            var rend = _shockwaveRing.GetComponent<Renderer>();
+            rend.sharedMaterial = _shockwaveMat;
+            rend.shadowCastingMode = ShadowCastingMode.Off;
+            _shockwaveRing.SetActive(false);
+        }
+
+        private void TriggerShockwaveVisual(Vector3 pos, float radiusMeters)
+        {
+            if (_shockwaveRing == null) return;
+            _shockwaveRing.SetActive(true);
+            _shockwaveRing.transform.localPosition = new Vector3(pos.x, Mathf.Max(0.12f, pos.y), pos.z);
+            _shockwaveMaxDiameter = Mathf.Max(0.8f, radiusMeters * 2.0f);
+            _shockwaveTimer = _shockwaveDuration;
+            _shockwaveRing.transform.localScale = new Vector3(0.4f, 0.08f, 0.4f);
+        }
+
+        private void ApplyModifierToWorldConfig()
+        {
+            if (World == null) return;
+            World.ActiveModifiers.Clear();
+            foreach (var mod in Modifiers.ActiveModifiers)
+            {
+                World.ActiveModifiers.AddModifier(mod);
+            }
+            World.BallConfig.MinLaunchSpeedMps = 5.5f;
+            World.BallConfig.MaxLaunchSpeedMps = 21.0f;
+            World.BallConfig.AirDrag = 0.16f;
+            World.DamageScale = Mathf.Clamp(DamageScale, 0.25f, 2.0f);
+        }
+
         public void LoadRoom(int roomIndex, TrialMode mode)
         {
             if (_rooms == null || _rooms.Count == 0) return;
@@ -212,6 +304,7 @@ namespace BallKick.Game
 
             float duration = mode == TrialMode.MaxDamageIn60s ? 60f : CurrentRoom.RoundDurationSeconds;
             World = new SimulationWorld(CurrentRoom.Seed, CurrentRoom.Bounds, CurrentRoom.TeePosition, CurrentRoom.Props, duration);
+            ApplyModifierToWorldConfig();
             Trial.Configure(CurrentRoom.RoomId, mode, CurrentRoom.Par);
 
             if (_roomContainer != null)
@@ -220,12 +313,22 @@ namespace BallKick.Game
             }
             DisposeRoomMaterials();
             _propObjects.Clear();
+            _birdVisuals.Clear();
             _roomContainer = new GameObject($"Room_{CurrentRoom.RoomId}");
             _roomContainer.transform.SetParent(_worldRoot, false);
+
+            if (CurrentRoom.Theme == "backyard")
+            {
+                BackyardBirds.Reset();
+            }
 
             ApplyThemeLighting(CurrentRoom.Theme);
             BuildRoomEnvironment(CurrentRoom);
             BuildPropVisuals();
+            if (CurrentRoom.Theme == "backyard")
+            {
+                BuildBackyardBirds();
+            }
             ResetRunStateInternal();
             ShowToast($"{CurrentRoom.DisplayName} ({(mode == TrialMode.MaxDamageIn60s ? "60s Max Damage" : "Clear All")})");
         }
@@ -468,7 +571,9 @@ namespace BallKick.Game
             stripe.transform.SetParent(ballRoot.transform, false);
             stripe.transform.localScale = new Vector3(d * 1.015f, d * 0.14f, d * 1.015f);
             Destroy(stripe.GetComponent<Collider>());
-            stripe.GetComponent<Renderer>().sharedMaterial = MakeLitMat("KickballStripe", Palette.KickballStripe, smoothness: 0.4f);
+            _ballRimMat = MakeLitMat("KickballStripe", Palette.KickballStripe, smoothness: 0.4f);
+            _ballRimRenderer = stripe.GetComponent<Renderer>();
+            _ballRimRenderer.sharedMaterial = _ballRimMat;
 
             _ballVisual = ballRoot.transform;
         }
@@ -638,6 +743,17 @@ namespace BallKick.Game
             }
         }
 
+        private void BuildBackyardBirds()
+        {
+            var birdMat = MakeLitMat("FenceBirdMat", Palette.MailboxNavy, smoothness: 0.3f, roomScoped: true);
+            for (int i = 0; i < BackyardBirds.Birds.Length; i++)
+            {
+                var bird = BackyardBirds.Birds[i];
+                var go = CreateSphere($"FenceBird_{bird.BirdId}", _roomContainer.transform, ToUnity(bird.Position), new Vector3(0.24f, 0.2f, 0.32f), birdMat);
+                _birdVisuals.Add(go);
+            }
+        }
+
         private void Update()
         {
             if (!_mockModeEnabled || World == null) return;
@@ -646,8 +762,36 @@ namespace BallKick.Game
             HandleGlobalHotkeys();
             HandleInput();
             UpdateShards(Time.deltaTime);
+            if (_shockwaveTimer > 0f && _shockwaveRing != null)
+            {
+                _shockwaveTimer -= Time.deltaTime;
+                if (_shockwaveTimer <= 0f)
+                {
+                    _shockwaveRing.SetActive(false);
+                }
+                else
+                {
+                    float t = 1f - (_shockwaveTimer / _shockwaveDuration);
+                    float d = Mathf.Lerp(0.4f, _shockwaveMaxDiameter, t);
+                    _shockwaveRing.transform.localScale = new Vector3(d, Mathf.Lerp(0.16f, 0.02f, t), d);
+                    Color c = new Color(Palette.ConeOrange.r, Palette.ConeOrange.g, Palette.ConeOrange.b, Mathf.Lerp(0.75f, 0f, t));
+                    if (_shockwaveMat.HasProperty("_BaseColor")) _shockwaveMat.SetColor("_BaseColor", c);
+                    if (_shockwaveMat.HasProperty("_Color")) _shockwaveMat.SetColor("_Color", c);
+                }
+            }
             UpdateAimArc();
             UpdateCamera(Time.unscaledDeltaTime);
+            if (CurrentRoom != null && CurrentRoom.Theme == "backyard")
+            {
+                BackyardBirds.Step(Time.deltaTime);
+                for (int i = 0; i < _birdVisuals.Count && i < BackyardBirds.Birds.Length; i++)
+                {
+                    if (_birdVisuals[i] != null)
+                    {
+                        _birdVisuals[i].transform.localPosition = ToUnity(BackyardBirds.Birds[i].Position);
+                    }
+                }
+            }
         }
 
         private void FixedUpdate()
@@ -765,7 +909,7 @@ namespace BallKick.Game
                 pointerUp |= true;
             }
 
-            if (pointerDown && !_pointerCharging)
+            if (pointerDown && !_pointerCharging && !IsPointerOverOverlay(pointerPos))
             {
                 _pointerCharging = true;
                 _dragStartScreen = pointerPos;
@@ -895,6 +1039,23 @@ namespace BallKick.Game
                     case SimEventType.PropBounced:
                         _shakeTrauma = ReduceMotion ? 0f : Mathf.Max(_shakeTrauma, Mathf.Clamp01(ev.ImpactSpeedMps / 22f) * 0.35f);
                         break;
+                    case SimEventType.ExplosionDetonated:
+                        TriggerShockwaveVisual(ToUnity(ev.Position), ev.ImpactSpeedMps);
+                        SpawnShatterBurst(ToUnity(ev.Position), Palette.ConeOrange, 0, 14);
+                        if (CurrentRoom != null && CurrentRoom.Theme == "backyard")
+                        {
+                            BackyardBirds.NotifyNoiseOrImpact(ev.Position, directHit: false, out bool boomSilenced);
+                            if (boomSilenced) ShowToast("BOOM! SILENCED THE BLOCK!");
+                            else ShowToast("BOOM! SHOCKWAVE BLAST!");
+                        }
+                        else
+                        {
+                            ShowToast("BOOM! SHOCKWAVE BLAST!");
+                        }
+                        _hitstopRemaining = ReduceMotion ? 0f : 0.07f;
+                        _shakeTrauma = ReduceMotion ? 0f : 1.0f;
+                        _fovKick = ReduceMotion ? 0f : 7.0f;
+                        break;
                     case SimEventType.PropShattered:
                         if (!string.IsNullOrEmpty(ev.PropId))
                         {
@@ -911,16 +1072,22 @@ namespace BallKick.Game
                                 Ledger.RecordBreak(breakEv);
                                 if (_propObjects.TryGetValue(ev.PropId, out var go)) go.SetActive(false);
                                 SpawnShatterBurst(ToUnity(ev.Position), ColorForProp(ev.PropId), breakEv.BurstId, breakEv.ShardsAllocated);
+                                if (CurrentRoom.Theme == "backyard" && BackyardBirds.NotifyNoiseOrImpact(ev.Position, directHit: false, out bool silenced) && silenced)
+                                {
+                                    ShowToast("SILENCE THE BLOCK! +Bonus");
+                                }
                                 float mult = Mathf.Min(5f, 1f + breakEv.ChainDepth * 0.5f);
                                 ShowToast($"{label} ({mult:0.0}x) +${Mathf.RoundToInt(baseCents / 100f * mult)}");
                             }
                         }
-                        _hitstopRemaining = ReduceMotion ? 0f : (ev.CostDeltaCents >= 35000 ? 0.055f : 0.035f);
-                        _shakeTrauma = ReduceMotion ? 0f : Mathf.Min(1f, _shakeTrauma + 0.55f);
-                        _fovKick = ReduceMotion ? 0f : Mathf.Max(_fovKick, 4.5f);
+                        float extraArmoredHitstop = ActiveModifierPreset == "armored" ? 0.025f : 0f;
+                        _hitstopRemaining = ReduceMotion ? 0f : Mathf.Max(_hitstopRemaining, (ev.CostDeltaCents >= 35000 ? 0.055f : 0.035f) + extraArmoredHitstop);
+                        _shakeTrauma = ReduceMotion ? 0f : Mathf.Min(1f, _shakeTrauma + (ActiveModifierPreset == "armored" ? 0.78f : 0.55f));
+                        _fovKick = ReduceMotion ? 0f : Mathf.Max(_fovKick, ActiveModifierPreset == "armored" ? 5.8f : 4.5f);
                         break;
                     case SimEventType.RunWon:
                         Trial.CompleteCleared(World.RoundDurationSeconds - World.TimeRemainingSeconds, Ledger.TotalDamageUsd);
+                        Progression.RecordRoomClear(Trial.Medal != ParMedal.None);
                         Trial.OpenSummary();
                         ShowToast($"CLEARED! Medal: {Trial.Medal}");
                         break;
@@ -1118,6 +1285,8 @@ namespace BallKick.Game
             _hitstopRemaining = 0f;
             _shakeTrauma = 0f;
             _fovKick = 0f;
+            _shockwaveTimer = 0f;
+            if (_shockwaveRing != null) _shockwaveRing.SetActive(false);
             CurrentCharge01 = 0f;
             CurrentAimX = 0f;
             CurrentSpin = 0f;
@@ -1141,6 +1310,20 @@ namespace BallKick.Game
         }
 
         private static Vector3 ToUnity(SimVec3 v) => new Vector3(v.X, v.Y, v.Z);
+
+        private bool IsPointerOverOverlay(Vector2 screenPos)
+        {
+            Vector2 guiPos = new Vector2(screenPos.x, Screen.height - screenPos.y);
+            // Left ledger + modifier bar + damage slider panel.
+            if (new Rect(12, 12, 298, 206).Contains(guiPos)) return true;
+            // Top-center room/mode switcher.
+            float rw = 468f;
+            float rx = (Screen.width - rw) * 0.5f;
+            if (new Rect(rx - 4, 12, rw + 8, 72).Contains(guiPos)) return true;
+            // Top-right timer/controls.
+            if (new Rect(Screen.width - 250, 12, 238, 94).Contains(guiPos)) return true;
+            return false;
+        }
 
         private void EnsureGuiStyles()
         {
@@ -1212,6 +1395,33 @@ namespace BallKick.Game
             if (GUI.Button(new Rect(rx + 8, 50, rw - 16, 22), modeLabel, _buttonStyle))
             {
                 LoadRoom(CurrentRoomIndex, _selectedMode == TrialMode.ClearAllTargets ? TrialMode.MaxDamageIn60s : TrialMode.ClearAllTargets);
+            }
+
+            // Compact ball-modifier loadout bar (single-verb; zero extra gameplay buttons).
+            string[] presets = { "plain", "ballistic", "armored", "explosive" };
+            string[] presetLabels = { "Plain", "Ballistic", "Armored", "Explosive" };
+            DrawRect(new Rect(16, 130, 290, 32), Palette.HudPanelBg);
+            for (int m = 0; m < presets.Length; m++)
+            {
+                bool active = ActiveModifierPreset == presets[m];
+                if (GUI.Button(new Rect(20 + m * 71, 134, 68, 24), active ? $"[{presetLabels[m]}]" : presetLabels[m], _buttonStyle))
+                {
+                    SetModifierPreset(presets[m]);
+                }
+            }
+
+            // Damage / blast scale slider.
+            DrawRect(new Rect(16, 168, 290, 44), Palette.HudPanelBg);
+            float baseBlastM = Modifiers.ComputeEffectiveParams(true).ExplosiveRadiusCm / 100f;
+            string sliderLabel = baseBlastM > 0f
+                ? $"Damage: {DamageScale:0.00}x  (Blast {(baseBlastM * DamageScale):0.0}m)"
+                : $"Damage / Impact Scale: {DamageScale:0.00}x";
+            GUI.Label(new Rect(24, 171, 274, 18), sliderLabel, _receiptStyle);
+            float newScale = GUI.HorizontalSlider(new Rect(24, 192, 274, 16), DamageScale, 0.25f, 2.0f);
+            if (!Mathf.Approximately(newScale, DamageScale))
+            {
+                DamageScale = Mathf.Round(newScale * 20f) / 20f;
+                if (World != null) World.DamageScale = DamageScale;
             }
 
             // Top-right timer & controls.
