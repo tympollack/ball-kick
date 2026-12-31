@@ -5,6 +5,7 @@ using BallKick.SimCore.Clock;
 using BallKick.SimCore.Commands;
 using BallKick.SimCore.Config;
 using BallKick.SimCore.Destruction;
+using BallKick.SimCore.KickCharge;
 using BallKick.SimCore.Materials;
 using BallKick.SimCore.Math;
 using BallKick.SimCore.Modifiers;
@@ -40,6 +41,10 @@ namespace BallKick.SimCore.Simulation
         public BallPhysicsConfig BallConfig { get; }
         public BallModifierPipeline ActiveModifiers { get; } = new BallModifierPipeline();
         public EnvironmentSurfaceDamageSystem EnvironmentDamage { get; } = new EnvironmentSurfaceDamageSystem();
+        public BallHitstopCoordinator Hitstop { get; } = new BallHitstopCoordinator();
+        public KickTelemetryRingBuffer KickTelemetry { get; } = new KickTelemetryRingBuffer();
+        public bool HasPriorSetupKick { get; private set; }
+        public int MsSinceLastBounce { get; private set; } = -1;
         public BankPhysicsTuning? ActiveBankTuning { get; private set; }
         public bool IsEndlessMode { get; set; }
         public float DamageScale { get; set; } = 1.0f;
@@ -161,6 +166,10 @@ namespace BallKick.SimCore.Simulation
             _pendingEvents.Clear();
             _pendingSurfaceHits.Clear();
             EnvironmentDamage.Reset();
+            Hitstop.Clear();
+            KickTelemetry.Clear();
+            HasPriorSetupKick = false;
+            MsSinceLastBounce = -1;
 
             RunState = RunState.Ready;
             TotalCostCents = 0;
@@ -211,6 +220,7 @@ namespace BallKick.SimCore.Simulation
             _ball = new BallState(TeePosition, launchVel, spin, true, 0f, 0f);
             _activeKickId = command.KickId;
             KicksTaken += 1;
+            HasPriorSetupKick = true;
             ComboMultiplier = 0;
 
             Emit(SimEventType.KickLaunched, null, TeePosition, launchVel.Magnitude, 0, 0, command.KickId);
@@ -241,9 +251,27 @@ namespace BallKick.SimCore.Simulation
             }
         }
 
+        public BallEligibilitySnapshot GetEligibilitySnapshot()
+        {
+            int heightCm = (int)System.Math.Max(0, System.Math.Round((_ball.Position.Y - (Bounds.Min.Y + BallConfig.RadiusMeters)) * 100f));
+            float groundSpeed = (float)System.Math.Sqrt((_ball.Velocity.X * _ball.Velocity.X) + (_ball.Velocity.Z * _ball.Velocity.Z));
+            int speedCm = (int)System.Math.Round(groundSpeed * 100f);
+            return new BallEligibilitySnapshot(heightCm, speedCm, MsSinceLastBounce, HasPriorSetupKick);
+        }
+
+        public void SpawnLiveBouncingBall(SimVec3 velocity)
+        {
+            SimVec3 spawnPos = new SimVec3(TeePosition.X, Bounds.Min.Y + BallConfig.RadiusMeters + 0.9f, TeePosition.Z);
+            _ball = new BallState(spawnPos, velocity, SimVec3.Zero, true, 0f, 0f);
+            HasPriorSetupKick = true;
+            MsSinceLastBounce = 0;
+        }
+
         public void RecallBall()
         {
             ActiveModifiers.ResetFlightState();
+            HasPriorSetupKick = false;
+            MsSinceLastBounce = -1;
             _ball = new BallState(TeePosition, SimVec3.Zero, SimVec3.Zero, false, 0f, 0f);
             ComboMultiplier = 0;
             Emit(SimEventType.BallRecalled, null, TeePosition, 0f, 0, 0);
@@ -480,6 +508,16 @@ namespace BallKick.SimCore.Simulation
                 return;
             }
 
+            if (Hitstop.ConsumeFrozenTick(0))
+            {
+                return;
+            }
+
+            if (MsSinceLastBounce >= 0)
+            {
+                MsSinceLastBounce += (int)System.Math.Round(dt * 1000f);
+            }
+
             SimVec3 pos = _ball.Position;
             SimVec3 vel = _ball.Velocity;
             SimVec3 spin = _ball.Spin;
@@ -498,6 +536,10 @@ namespace BallKick.SimCore.Simulation
             // Room bounds collisions (shared with PredictAimArc).
             float r = BallConfig.RadiusMeters;
             bool bouncedRoom = ResolveRoomBounds(ref pos, ref vel, dt, emitEvents: true);
+            if (bouncedRoom)
+            {
+                MsSinceLastBounce = 0;
+            }
             if (bouncedRoom && ActiveModifiers.ActiveModifiers.Count > 0 && ActiveModifiers.OnBounce())
             {
                 TriggerExplosion(pos, modParams);

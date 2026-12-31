@@ -6,6 +6,7 @@ using BallKick.SimCore.Commands;
 using BallKick.SimCore.Config;
 using BallKick.SimCore.Destruction;
 using BallKick.SimCore.Hazards;
+using BallKick.SimCore.KickCharge;
 using BallKick.SimCore.Levels;
 using BallKick.SimCore.Math;
 using BallKick.SimCore.Modifiers;
@@ -34,6 +35,9 @@ namespace BallKick.Game
         public SimulationWorld World { get; private set; }
         public ConfigRegistry Config { get; private set; }
         public PlayerMover Player { get; private set; }
+        public StationaryChargeController StationaryCharge { get; private set; }
+        public LiveBallSkillCheckStateMachine SkillCheck { get; private set; }
+        public LiveBallGateConfig LiveBallGate { get; private set; } = LiveBallGateConfig.Default;
         public DestructionSolver Solver { get; private set; }
         public DestructionLedgerReducer Ledger { get; private set; }
         public TimeTrialSessionController Trial { get; private set; }
@@ -92,6 +96,9 @@ namespace BallKick.Game
         private Vector3 _currentAimDirXZ = Vector3.forward;
         private AppScreen _settingsReturnScreen = AppScreen.MainMenu;
         private bool _showTuningDrawer;
+        private string _activeSmackBanner = string.Empty;
+        private float _smackBannerTimer;
+        private int _smackBannerScalePct = 100;
         private float _lastUiScale = 1f;
 
         private Material _arcDotActiveMat;
@@ -206,6 +213,8 @@ namespace BallKick.Game
             Config = new ConfigRegistry();
             Config.Changed += OnConfigChanged;
             _dragAim = new NormalizedDragAimBuilder(Config.DragAim);
+            StationaryCharge = new StationaryChargeController(StationaryChargeConfig.Default);
+            SkillCheck = new LiveBallSkillCheckStateMachine(SkillCheckConfig.Default);
             _followCam = new OverShoulderFollowCamera();
             _rooms = RoomCatalog.GetVerticalSliceRooms();
             Solver = new DestructionSolver(maxActiveDebris: ShardPoolSize);
@@ -1012,6 +1021,7 @@ namespace BallKick.Game
         {
             if (!_mockModeEnabled || World == null) return;
             if (_toastTimer > 0f) _toastTimer -= Time.unscaledDeltaTime;
+            if (_smackBannerTimer > 0f) _smackBannerTimer -= Time.unscaledDeltaTime;
 
             HandleGlobalHotkeys();
             if (CurrentScreen == AppScreen.Playing)
@@ -1161,15 +1171,36 @@ namespace BallKick.Game
                 {
                     _keyboardCharging = true;
                     _keyboardCharge01 = 0.08f;
+                    var ctx = LiveBallEligibilityGate.Evaluate(World.GetEligibilitySnapshot(), LiveBallGate, out var gateReason);
+                    if (ctx == KickContext.LiveBallSkillCheck && SkillCheck != null && SkillCheck.Begin(gateReason, chaosEnabled: true))
+                    {
+                        World.KickTelemetry.Record(KickTelemetryEventKind.SkillCheckOpened, 0, SkillCheck.CurrentTier.TierId, 0, 0, ReleasePayloadKind.None, gateReason);
+                    }
+                    else
+                    {
+                        StationaryCharge?.Begin();
+                    }
                 }
                 if (_keyboardCharging && kb.spaceKey.isPressed)
                 {
-                    _keyboardCharge01 = Mathf.Clamp01(_keyboardCharge01 + Time.deltaTime * 0.92f);
-                    CurrentCharge01 = _keyboardCharge01;
+                    int deltaMs = Mathf.RoundToInt(Time.deltaTime * 1000f);
+                    if (SkillCheck != null && SkillCheck.IsActive)
+                    {
+                        SkillCheck.AdvanceMs(deltaMs);
+                        CurrentCharge01 = SkillCheck.RingProgressPct / 100f;
+                    }
+                    else
+                    {
+                        StationaryCharge?.AdvanceMs(deltaMs);
+                        _keyboardCharge01 = StationaryCharge != null ? StationaryCharge.PowerPct / 100f : Mathf.Clamp01(_keyboardCharge01 + Time.deltaTime * 0.92f);
+                        CurrentCharge01 = _keyboardCharge01;
+                    }
                     IsInCancelZone = kb.escapeKey.isPressed;
                     if (kb.escapeKey.wasPressedThisFrame)
                     {
                         _keyboardCharging = false;
+                        SkillCheck?.Reset();
+                        StationaryCharge?.Cancel();
                         IsInCancelZone = false;
                         ShowToast("Kick cancelled");
                     }
@@ -1178,6 +1209,16 @@ namespace BallKick.Game
                 {
                     _keyboardCharging = false;
                     var cmd = BuildCurrentKeyboardKick(cancelled: false, consumeId: true);
+                    if (SkillCheck != null && SkillCheck.IsActive)
+                    {
+                        var outcome = SkillCheck.Release(chaosEnabled: true);
+                        ApplySkillCheckOutcome(outcome);
+                    }
+                    else
+                    {
+                        var outcome = StationaryCharge != null ? StationaryCharge.Release() : default;
+                        World.KickTelemetry.Record(KickTelemetryEventKind.KickStationaryCharged, 0, 0, outcome.PowerPct, 0, ReleasePayloadKind.None, LiveBallTriggerReason.None);
+                    }
                     World.ApplyKick(cmd);
                     ProcessSimEvents(World.DrainEvents());
                     CurrentCharge01 = 0f;
@@ -1274,6 +1315,33 @@ namespace BallKick.Game
             }
 
             IsCharging = _pointerCharging || _keyboardCharging;
+        }
+
+        private void ApplySkillCheckOutcome(KickReleaseOutcome outcome)
+        {
+            if (outcome.TierId > 0)
+            {
+                World.Hitstop.Trigger(0, outcome.HitstopTicks);
+                _activeSmackBanner = outcome.SmackWord;
+                _smackBannerScalePct = outcome.SmackScalePct;
+                _smackBannerTimer = 0.65f;
+                var mod = KickReleasePayloadDispatcher.ResolveModifier(outcome.ReleasePayload, chaosEnabled: true);
+                if (mod != null)
+                {
+                    World.ActiveModifiers.AddModifier(mod);
+                }
+                ShowToast($"{outcome.SmackWord} ({outcome.DamageMultiplierInt}x)");
+                World.KickTelemetry.Record(
+                    outcome.WasSweetSpotHit ? KickTelemetryEventKind.SkillCheckSweetSpot : KickTelemetryEventKind.SkillCheckTierReleased,
+                    0, outcome.TierId, outcome.PowerPct, outcome.HitstopTicks, outcome.ReleasePayload, outcome.TriggerReason);
+                SpawnShatterBurst(ToUnity(World.Ball.Position), Palette.HudAccentGold, 0, 8 + outcome.TierId * 2);
+                _shakeTrauma = ReduceMotion ? 0f : Mathf.Min(1f, _shakeTrauma + 0.25f + outcome.TierId * 0.14f);
+            }
+            else if (outcome.WasSteppedDown)
+            {
+                ShowToast("Plain Kick (stepped down)");
+                World.KickTelemetry.Record(KickTelemetryEventKind.SkillCheckMissedStepDown, 0, 0, outcome.PowerPct, 0, ReleasePayloadKind.None, outcome.TriggerReason);
+            }
         }
 
         private KickCommand BuildCurrentKeyboardKick(bool cancelled, bool consumeId = true)
@@ -1646,7 +1714,7 @@ namespace BallKick.Game
             float scale = Mathf.Max(0.5f, _lastUiScale);
             float vw = Screen.width / scale;
             Vector2 guiPos = new Vector2(screenPos.x / scale, (Screen.height - screenPos.y) / scale);
-            float leftH = _showTuningDrawer ? 360f : 220f;
+            float leftH = _showTuningDrawer ? 452f : 220f;
             if (new Rect(12, 12, 306, leftH).Contains(guiPos)) return true;
             float rw = 476f;
             float rx = (vw - rw) * 0.5f;
@@ -1812,6 +1880,24 @@ namespace BallKick.Game
                     Config.ResetTuningToDefaults();
                     if (World != null) World.ApplyBankPhysicsTuning(Config.BankPhysics);
                 }
+                // One-click Kick & Skill Check triggers (sets Sandbox / Tuned).
+                DrawRect(new Rect(16, 360, 298, 86), new Color(0.08f, 0.07f, 0.06f, 0.94f));
+                GUI.Label(new Rect(24, 364, 282, 18), "Kick & Skill Check Triggers", _headerStyle);
+                if (GUI.Button(new Rect(24, 386, 138, 24), "Spawn Live Ball", _buttonStyle))
+                {
+                    World?.SpawnLiveBouncingBall(new SimVec3(1.5f, 3.2f, 2.5f));
+                    Config.MarkTuningDirty();
+                    ShowToast("Live ball spawned! Hold Space");
+                }
+                if (GUI.Button(new Rect(166, 386, 136, 24), LiveBallGate.Enabled ? "Gate: ON" : "Gate: OFF", _buttonStyle))
+                {
+                    LiveBallGate = new LiveBallGateConfig(!LiveBallGate.Enabled, LiveBallGate.TriggerOnAirborne, LiveBallGate.MinAirHeightCm, LiveBallGate.TriggerOnGroundSpeed, LiveBallGate.MinGroundSpeedCmPerSec, LiveBallGate.TriggerOnRecentBounce, LiveBallGate.RecentBounceWindowMs, LiveBallGate.RequirePriorSetupKick);
+                    Config.MarkTuningDirty();
+                }
+                if (GUI.Button(new Rect(24, 414, 66, 24), "T1", _buttonStyle)) { SkillCheck?.ForceTier(1); _keyboardCharging = true; Config.MarkTuningDirty(); }
+                if (GUI.Button(new Rect(94, 414, 66, 24), "T2", _buttonStyle)) { SkillCheck?.ForceTier(2); _keyboardCharging = true; Config.MarkTuningDirty(); }
+                if (GUI.Button(new Rect(164, 414, 66, 24), "T3", _buttonStyle)) { SkillCheck?.ForceTier(3); _keyboardCharging = true; Config.MarkTuningDirty(); }
+                if (GUI.Button(new Rect(234, 414, 68, 24), "T4", _buttonStyle)) { SkillCheck?.ForceTier(4); _keyboardCharging = true; Config.MarkTuningDirty(); }
             }
 
             // Top-right timer & controls.
@@ -1828,8 +1914,28 @@ namespace BallKick.Game
             if (GUI.Button(new Rect(vw - 236, 88, 208, 24), ReduceMotion ? "Reduce Motion: ON (M)" : "Reduce Motion: OFF (M)", _buttonStyle)) ReduceMotion = !ReduceMotion;
             if (GUI.Button(new Rect(vw - 236, 116, 208, 24), _showTuningDrawer ? "Hide Ball & Physics" : "Ball & Physics Tuning", _buttonStyle)) _showTuningDrawer = !_showTuningDrawer;
 
-            // Charge bar while aiming.
-            if (IsCharging)
+            // Charge bar or live-ball SMACK! skill-check timing ring while aiming.
+            if (SkillCheck != null && SkillCheck.IsActive)
+            {
+                var tier = SkillCheck.CurrentTier;
+                float bw = 340f;
+                float bx = (vw - bw) * 0.5f;
+                float by = vh - 110f;
+                DrawRect(new Rect(bx - 12, by - 40, bw + 24, 78), new Color(0.08f, 0.07f, 0.06f, 0.94f));
+                Color prevH = _headerStyle.normal.textColor;
+                _headerStyle.normal.textColor = SkillCheck.IsInSweetSpot() ? Palette.HudSuccessGreen : Palette.HudAccentGold;
+                GUI.Label(new Rect(bx, by - 36, bw, 24), $"{tier.SmackWord}  (Tier {tier.TierId} • {tier.DamageMultiplierInt}x)", _headerStyle);
+                _headerStyle.normal.textColor = prevH;
+                DrawRect(new Rect(bx, by, bw, 22), Palette.ShadowDeep);
+                // Sweet-spot target zone.
+                float sStart = bx + (bw * tier.SweetSpotStartPct / 100f);
+                float sWidth = bw * (tier.SweetSpotEndPct - tier.SweetSpotStartPct) / 100f;
+                DrawRect(new Rect(sStart, by - 2, sWidth, 26), new Color(0.29f, 0.87f, 0.50f, 0.45f));
+                // Live timing cursor.
+                float cursorX = bx + (bw * SkillCheck.RingProgressPct / 100f);
+                DrawRect(new Rect(cursorX - 3, by - 5, 6, 32), SkillCheck.IsInSweetSpot() ? Palette.HudSuccessGreen : Palette.ArcActive);
+            }
+            else if (IsCharging)
             {
                 float bw = 300f;
                 float bx = (vw - bw) * 0.5f;
@@ -1839,6 +1945,22 @@ namespace BallKick.Game
                 DrawRect(new Rect(bx, by, bw, 18), Palette.ShadowDeep);
                 DrawRect(new Rect(bx, by, bw * CurrentCharge01, 18), IsInCancelZone ? Palette.ArcCancel : Palette.ArcActive);
                 DrawRect(new Rect(bx + bw * _kickBuilder.CancelThreshold, by - 2, 2, 22), Palette.HudDangerRed);
+            }
+
+            // Cartoon SMACK! release burst banner.
+            if (_smackBannerTimer > 0f && !string.IsNullOrEmpty(_activeSmackBanner))
+            {
+                float scale = ReduceMotion ? 1f : (_smackBannerScalePct / 100f);
+                float fw = 260f * scale;
+                float fh = 52f * scale;
+                float fx = (vw - fw) * 0.5f;
+                float fy = vh * 0.30f;
+                DrawRect(new Rect(fx - 3, fy - 3, fw + 6, fh + 6), Palette.ShadowDeep);
+                DrawRect(new Rect(fx, fy, fw, fh), Palette.HudAccentGold);
+                Color prevB = _bannerTitleStyle.normal.textColor;
+                _bannerTitleStyle.normal.textColor = Palette.ShadowDeep;
+                GUI.Label(new Rect(fx, fy, fw, fh), _activeSmackBanner, _bannerTitleStyle);
+                _bannerTitleStyle.normal.textColor = prevB;
             }
 
             // Bottom control hint.

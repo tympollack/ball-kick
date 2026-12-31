@@ -5,5 +5,94 @@
   "dragPolarityInverted": 1,
   "minLoftPct": 14,
   "maxChargeLoftBonusPct": 24,
-  "maxLateralAimPct": 85
+  "maxLateralAimPct": 85,
+  "baseTicksPerSecond": 60,
+  "maxHitstopTicks": 18,
+  "stationaryCharge": {
+    "quickTapMaxMs": 140,
+    "minPowerPct": 22,
+    "maxPowerPct": 100,
+    "fullChargeMs": 950,
+    "chargeCurveMode": "linear_then_firm",
+    "overchargePolicy": "clamp_peak_wobble",
+    "peakWobbleAmplitudePct": 8
+  },
+  "liveBallGate": {
+    "enabled": 1,
+    "triggerOnAirborne": 1,
+    "minAirHeightCm": 28,
+    "triggerOnGroundSpeed": 1,
+    "minGroundSpeedCmPerSec": 180,
+    "triggerOnRecentBounce": 1,
+    "recentBounceWindowMs": 650,
+    "requirePriorSetupKick": 1
+  },
+  "skillCheck": {
+    "overchargePolicy": "clamp_peak_wobble",
+    "peakHoldSustainMs": 1200,
+    "peakHoldDecayStepTiers": 0,
+    "missedSweetSpotAction": "step_down_one_tier",
+    "holdInterruptResetsToPlain": 1,
+    "allowInCalmMode": 1,
+    "suppressHeatInCalmMode": 1,
+    "suppressChaosPayloadInCalmMode": 1,
+    "tiers": [
+      {
+        "tierId": 1,
+        "smackWord": "POP!",
+        "smackScalePct": 105,
+        "ringCycleMs": 1100,
+        "sweetSpotStartPct": 62,
+        "sweetSpotEndPct": 92,
+        "hitstopTicks": 3,
+        "damageMultiplierInt": 1,
+        "heatSpikeInt": 10,
+        "releasePayload": "none"
+      },
+      {
+        "tierId": 2,
+        "smackWord": "SMACK!",
+        "smackScalePct": 125,
+        "ringCycleMs": 940,
+        "sweetSpotStartPct": 66,
+        "sweetSpotEndPct": 90,
+        "hitstopTicks": 5,
+        "damageMultiplierInt": 2,
+        "heatSpikeInt": 25,
+        "releasePayload": "ballistic_drive"
+      },
+      {
+        "tierId": 3,
+        "smackWord": "WHAM!",
+        "smackScalePct": 150,
+        "ringCycleMs": 820,
+        "sweetSpotStartPct": 70,
+        "sweetSpotEndPct": 89,
+        "hitstopTicks": 7,
+        "damageMultiplierInt": 3,
+        "heatSpikeInt": 45,
+        "releasePayload": "armored_heavy"
+      },
+      {
+        "tierId": 4,
+        "smackWord": "KA-SMACK!",
+        "smackScalePct": 180,
+        "ringCycleMs": 720,
+        "sweetSpotStartPct": 74,
+        "sweetSpotEndPct": 88,
+        "hitstopTicks": 9,
+        "damageMultiplierInt": 4,
+        "heatSpikeInt": 70,
+        "releasePayload": "explosive_release"
+      }
+    ]
+  },
+  "dramaWeights": {
+    "stationaryKick": 5,
+    "skillCheckOpened": 10,
+    "sweetSpotHit": 20,
+    "missedStepDown": 12,
+    "tierMultiplierBonus": 18,
+    "interruptedNearMiss": 28
+  }
 }
