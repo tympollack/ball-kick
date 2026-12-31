@@ -130,6 +130,13 @@ namespace BallKick.Game
         private bool _isCriticalFailBanner;
         private string _achievementToastText = string.Empty;
         private float _achievementToastTimer;
+        private bool _actionSlowMoEngaged;
+        private bool _awaitingChainInput;
+        private int _actionComboChainCount;
+
+        public bool IsActionSlowMoActive => CurrentScreen == AppScreen.Playing && SkillCheck != null && SkillCheck.IsActive && _actionSlowMoEngaged;
+        public float ActionSlowMoScale => IsActionSlowMoActive ? 0.14f : 1.0f;
+        public int ActionComboChainCount => _actionComboChainCount;
         private LoopbackSharedRoomHub _loopbackHub;
         private ISharedRoomTransport _localTransport;
         private sealed class PeerBotAgent
@@ -354,6 +361,71 @@ namespace BallKick.Game
             ClearGuiKeyboardFocusAndState();
         }
 
+        private void EndActionComboSlowMo()
+        {
+            _actionSlowMoEngaged = false;
+            _awaitingChainInput = false;
+            _actionComboChainCount = 0;
+            SkillCheck?.Reset();
+        }
+
+        private void HandleComboChainRelease(KickCommand cmd, bool isAerial)
+        {
+            if (SkillCheck == null || !SkillCheck.IsActive)
+            {
+                EndActionComboSlowMo();
+                World.ApplyKick(cmd);
+                ProcessSimEvents(World.DrainEvents());
+                return;
+            }
+
+            bool hit = SkillCheck.TryAdvanceChainStep(chaosEnabled: true, out var outcome, out bool chainCompleted);
+            if (hit)
+            {
+                _actionComboChainCount++;
+                ApplySkillCheckOutcome(outcome);
+                if (!chainCompleted)
+                {
+                    _actionSlowMoEngaged = true;
+                    _awaitingChainInput = true;
+                    _comboArmedThisCharge = isAerial;
+                    _avatarRig?.TriggerKickSwing(aerial: isAerial);
+                    SpawnShatterBurst(ToUnity(World.Ball.Position), Palette.HudAccentGold, 0, 8);
+                    ShowToast($"{outcome.SmackWord} CHAIN x{_actionComboChainCount}! NEXT RING!");
+                    return;
+                }
+
+                // Completed full successive skill-check chain!
+                _actionSlowMoEngaged = false;
+                _awaitingChainInput = false;
+                _comboArmedThisCharge = false;
+                if (isAerial && World.Ball.IsInFlight)
+                {
+                    int bonus = Config != null ? Config.PlayerMove.AirComboBonusMultiplierInt : 1;
+                    World.ApplyAerialComboKick(cmd, bonusMultiplierInt: bonus);
+                    RecordAchievementMetric("aerialCombos", 1, isCumulativeDelta: true);
+                    _avatarRig?.TriggerKickSwing(aerial: true);
+                }
+                else
+                {
+                    World.ApplyKick(cmd);
+                }
+                SpawnShatterBurst(ToUnity(World.Ball.Position), Palette.HudSuccessGreen, 0, 18);
+                ShowToast($"COMBO COMPLETE! {outcome.SmackWord} ({World.ComboMultiplier}x)");
+                ProcessSimEvents(World.DrainEvents());
+                return;
+            }
+
+            // Missed skill check -> exit super-slo-mo immediately with forgiving dry kick.
+            _actionSlowMoEngaged = false;
+            _awaitingChainInput = false;
+            _comboArmedThisCharge = false;
+            ApplySkillCheckOutcome(outcome);
+            World.ApplyKick(cmd);
+            ProcessSimEvents(World.DrainEvents());
+            ShowToast("MISS — COMBO ENDED");
+        }
+
         private void ClearGuiKeyboardFocusAndState()
         {
             GUIUtility.keyboardControl = 0;
@@ -432,6 +504,7 @@ namespace BallKick.Game
             IsCharging = false;
             _pointerCharging = false;
             _keyboardCharging = false;
+            EndActionComboSlowMo();
             _dragAim?.Cancel();
             CurrentScreen = AppScreen.MainMenu;
         }
@@ -443,6 +516,7 @@ namespace BallKick.Game
                 IsCharging = false;
                 _pointerCharging = false;
                 _keyboardCharging = false;
+                EndActionComboSlowMo();
                 _dragAim?.Cancel();
                 CurrentScreen = AppScreen.Paused;
             }
@@ -740,9 +814,40 @@ namespace BallKick.Game
                     var ballMat = MakeLitMat($"PeerBall_{peer.ClientId}", peer.SkinId == "eight_ball" ? Palette.ShadowDeep : Palette.HudAccentGold, smoothness: 0.55f);
                     ball.GetComponent<Renderer>().sharedMaterial = ballMat;
 
+                    // Vulnerable target hitbox ring/frame for targeting another active player.
+                    var targetRoot = new GameObject("PeerTargetBox");
+                    targetRoot.transform.SetParent(root.transform, false);
+                    var frameMat = MakeLitMat($"PeerTargetMat_{peer.ClientId}", new Color(Palette.TvScreenGlow.r, Palette.TvScreenGlow.g, Palette.TvScreenGlow.b, 0.28f), smoothness: 0.2f);
+                    var fill = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    fill.name = "TargetFrame";
+                    fill.transform.SetParent(targetRoot.transform, false);
+                    fill.transform.localPosition = new Vector3(0f, 0.78f, 0f);
+                    fill.transform.localScale = new Vector3(0.72f, 1.38f, 0.06f);
+                    Destroy(fill.GetComponent<Collider>());
+                    fill.GetComponent<Renderer>().sharedMaterial = frameMat;
+                    var bull = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    bull.name = "TargetCore";
+                    bull.transform.SetParent(targetRoot.transform, false);
+                    bull.transform.localPosition = new Vector3(0f, 0.78f, 0.06f);
+                    bull.transform.localScale = new Vector3(0.26f, 0.26f, 0.08f);
+                    bull.transform.localRotation = Quaternion.Euler(0f, 0f, 45f);
+                    Destroy(bull.GetComponent<Collider>());
+                    bull.GetComponent<Renderer>().sharedMaterial = MakeLitMat($"PeerBullMat_{peer.ClientId}", Palette.HudAccentGold, smoothness: 0.5f);
+
                     _remotePeerVisuals[peer.ClientId] = root;
                 }
                 root.transform.localPosition = ToUnity(peer.PlayerPosition);
+                var targetBoxChild = root.transform.Find("PeerTargetBox");
+                if (targetBoxChild != null)
+                {
+                    targetBoxChild.gameObject.SetActive(peer.IsLive);
+                    if (peer.IsLive && _cam != null)
+                    {
+                        Vector3 look = _cam.transform.position - targetBoxChild.position;
+                        look.y = 0f;
+                        if (look.sqrMagnitude > 0.01f) targetBoxChild.rotation = Quaternion.LookRotation(look);
+                    }
+                }
                 var ballChild = root.transform.Find("PeerBall");
                 if (ballChild != null)
                 {
@@ -1423,14 +1528,15 @@ namespace BallKick.Game
             }
 
             HandleGlobalHotkeys();
+            float simDt = Time.deltaTime * ActionSlowMoScale;
             if (CurrentScreen == AppScreen.Playing)
             {
                 HandleInput();
             }
-            UpdateShards(Time.deltaTime);
+            UpdateShards(simDt);
             if (_shockwaveTimer > 0f && _shockwaveRing != null)
             {
-                _shockwaveTimer -= Time.deltaTime;
+                _shockwaveTimer -= simDt;
                 if (_shockwaveTimer <= 0f)
                 {
                     _shockwaveRing.SetActive(false);
@@ -1453,15 +1559,15 @@ namespace BallKick.Game
                     _currentAimDirXZ,
                     Player.IsMoving,
                     Player.IsSprinting,
-                    IsCharging,
+                    IsCharging || _awaitingChainInput,
                     CurrentCharge01,
                     ReduceMotion,
-                    Time.deltaTime);
+                    simDt);
             }
             UpdateCamera(Time.unscaledDeltaTime);
             if (CurrentRoom != null && CurrentRoom.Theme == "backyard")
             {
-                BackyardBirds.Step(Time.deltaTime);
+                BackyardBirds.Step(simDt);
                 for (int i = 0; i < _birdVisuals.Count && i < BackyardBirds.Birds.Length; i++)
                 {
                     if (_birdVisuals[i] != null)
@@ -1474,7 +1580,7 @@ namespace BallKick.Game
             {
                 if (CurrentScreen == AppScreen.Playing)
                 {
-                    Authority.Step(Time.deltaTime, Player.Position, ChaosEnabled);
+                    Authority.Step(simDt, Player.Position, ChaosEnabled);
                     if (World.Ball.IsInFlight && (Authority.State == AuthorityState.Warn || Authority.State == AuthorityState.Chase))
                     {
                         float dist = SimVec3.Distance(
@@ -1495,7 +1601,7 @@ namespace BallKick.Game
                         }
                     }
                 }
-                _authorityView?.ApplySnapshot(Authority, ToUnity(Player.Position), ReduceMotion, Time.deltaTime);
+                _authorityView?.ApplySnapshot(Authority, ToUnity(Player.Position), ReduceMotion, simDt);
             }
         }
 
@@ -1509,7 +1615,7 @@ namespace BallKick.Game
                 return;
             }
 
-            World.AdvanceFrame(Time.fixedDeltaTime);
+            World.AdvanceFrame(Time.fixedDeltaTime * ActionSlowMoScale);
             ProcessSimEvents(World.DrainEvents());
             ProcessSurfaceHits(World.DrainSurfaceHits());
             SyncVisualsFromWorld();
@@ -1608,8 +1714,8 @@ namespace BallKick.Game
                 {
                     _shakeTrauma = ReduceMotion ? 0f : Mathf.Max(_shakeTrauma, 0.08f);
                 }
-                bool airHang = Player.IsAirborne && IsCharging && _comboArmedThisCharge;
-                Player.Step(moveRight, moveForward, sprint, camFwd, camRight, World.Bounds, CurrentRoom.Props, World.IsPropShattered, Time.deltaTime, airHangActive: airHang);
+                bool airHang = Player.IsAirborne && (IsCharging || IsActionSlowMoActive) && _comboArmedThisCharge;
+                Player.Step(moveRight, moveForward, sprint, camFwd, camRight, World.Bounds, CurrentRoom.Props, World.IsPropShattered, Time.deltaTime * ActionSlowMoScale, airHangActive: airHang);
                 if (Player.IsMoving)
                 {
                     if (!IsCharging)
@@ -1631,7 +1737,29 @@ namespace BallKick.Game
             _guiKickDownQueued = false;
             _guiKickUpQueued = false;
 
-            if (kickDown)
+            // Advance chained skill-check ring in real-time while world runs in super-slo-mo.
+            if (IsActionSlowMoActive && _awaitingChainInput)
+            {
+                SkillCheck.AdvanceChainMs(Mathf.RoundToInt(Time.unscaledDeltaTime * 1000f), out bool missedCycle);
+                CurrentCharge01 = SkillCheck.RingProgressPct / 100f;
+                if (missedCycle)
+                {
+                    var missCmd = BuildCurrentKeyboardKick(cancelled: false, consumeId: true);
+                    EndActionComboSlowMo();
+                    World.ApplyKick(missCmd);
+                    ProcessSimEvents(World.DrainEvents());
+                    CurrentCharge01 = 0f;
+                    ShowToast("TOO LATE — COMBO ENDED");
+                }
+                else if (kickDown)
+                {
+                    var nextCmd = BuildCurrentKeyboardKick(cancelled: false, consumeId: true);
+                    HandleComboChainRelease(nextCmd, isAerial: _comboArmedThisCharge);
+                    return;
+                }
+            }
+
+            if (kickDown && !_awaitingChainInput)
             {
                 _keyboardCharging = true;
                 _keyboardCharge01 = 0.08f;
@@ -1639,6 +1767,8 @@ namespace BallKick.Game
                 var ctx = LiveBallEligibilityGate.Evaluate(World.GetEligibilitySnapshot(), LiveBallGate, out var gateReason);
                 if ((_comboArmedThisCharge || ctx == KickContext.LiveBallSkillCheck) && SkillCheck != null && SkillCheck.Begin(gateReason == LiveBallTriggerReason.None ? LiveBallTriggerReason.Airborne : gateReason, chaosEnabled: true))
                 {
+                    _actionSlowMoEngaged = true;
+                    _actionComboChainCount = 0;
                     World.KickTelemetry.Record(KickTelemetryEventKind.SkillCheckOpened, 0, SkillCheck.CurrentTier.TierId, 0, 0, ReleasePayloadKind.None, gateReason);
                 }
                 else
@@ -1648,11 +1778,23 @@ namespace BallKick.Game
             }
             if (_keyboardCharging && kickHeld)
             {
-                int deltaMs = Mathf.RoundToInt(Time.deltaTime * 1000f);
+                int deltaMs = Mathf.RoundToInt((SkillCheck != null && SkillCheck.IsActive ? Time.unscaledDeltaTime : Time.deltaTime) * 1000f);
                 if (SkillCheck != null && SkillCheck.IsActive)
                 {
-                    SkillCheck.AdvanceMs(deltaMs);
+                    SkillCheck.AdvanceChainMs(deltaMs, out bool missedCycle);
                     CurrentCharge01 = SkillCheck.RingProgressPct / 100f;
+                    if (missedCycle)
+                    {
+                        _keyboardCharging = false;
+                        _comboArmedThisCharge = false;
+                        var missCmd = BuildCurrentKeyboardKick(cancelled: false, consumeId: true);
+                        EndActionComboSlowMo();
+                        World.ApplyKick(missCmd);
+                        ProcessSimEvents(World.DrainEvents());
+                        CurrentCharge01 = 0f;
+                        IsInCancelZone = false;
+                        ShowToast("TOO LATE — COMBO ENDED");
+                    }
                 }
                 else
                 {
@@ -1666,7 +1808,7 @@ namespace BallKick.Game
                 {
                     _keyboardCharging = false;
                     _comboArmedThisCharge = false;
-                    SkillCheck?.Reset();
+                    EndActionComboSlowMo();
                     StationaryCharge?.Cancel();
                     IsInCancelZone = false;
                     ShowToast("Kick cancelled");
@@ -1676,30 +1818,29 @@ namespace BallKick.Game
             {
                 _keyboardCharging = false;
                 bool fireAerial = _comboArmedThisCharge && World.Ball.IsInFlight;
-                _comboArmedThisCharge = false;
                 var cmd = BuildCurrentKeyboardKick(cancelled: false, consumeId: true);
-                if (SkillCheck != null && SkillCheck.IsActive)
+                if (SkillCheck != null && SkillCheck.IsActive && _actionSlowMoEngaged)
                 {
-                    var outcome = SkillCheck.Release(chaosEnabled: true);
-                    ApplySkillCheckOutcome(outcome);
+                    HandleComboChainRelease(cmd, isAerial: fireAerial);
                 }
                 else
                 {
+                    _comboArmedThisCharge = false;
                     var outcome = StationaryCharge != null ? StationaryCharge.Release() : default;
                     World.KickTelemetry.Record(KickTelemetryEventKind.KickStationaryCharged, 0, 0, outcome.PowerPct, 0, ReleasePayloadKind.None, LiveBallTriggerReason.None);
+                    if (fireAerial)
+                    {
+                        int bonus = Config != null ? Config.PlayerMove.AirComboBonusMultiplierInt : 1;
+                        World.ApplyAerialComboKick(cmd, bonusMultiplierInt: bonus);
+                        _avatarRig?.TriggerKickSwing(aerial: true);
+                        ShowToast($"AIR COMBO! ({World.ComboMultiplier}x)");
+                    }
+                    else
+                    {
+                        World.ApplyKick(cmd);
+                    }
+                    ProcessSimEvents(World.DrainEvents());
                 }
-                if (fireAerial)
-                {
-                    int bonus = Config != null ? Config.PlayerMove.AirComboBonusMultiplierInt : 1;
-                    World.ApplyAerialComboKick(cmd, bonusMultiplierInt: bonus);
-                    _avatarRig?.TriggerKickSwing(aerial: true);
-                    ShowToast($"AIR COMBO! ({World.ComboMultiplier}x)");
-                }
-                else
-                {
-                    World.ApplyKick(cmd);
-                }
-                ProcessSimEvents(World.DrainEvents());
                 CurrentCharge01 = 0f;
                 IsInCancelZone = false;
             }
@@ -1735,6 +1876,13 @@ namespace BallKick.Game
 
             bool escCancel = kb != null && kb.escapeKey.wasPressedThisFrame;
 
+            if (pointerDown && _awaitingChainInput && IsActionSlowMoActive && !IsPointerOverOverlay(pointerPos))
+            {
+                var nextCmd = BuildCurrentKeyboardKick(cancelled: false, consumeId: true);
+                HandleComboChainRelease(nextCmd, isAerial: _comboArmedThisCharge);
+                return;
+            }
+
             if (pointerDown && !_pointerCharging && !IsPointerOverOverlay(pointerPos))
             {
                 _pointerCharging = true;
@@ -1745,6 +1893,8 @@ namespace BallKick.Game
                 if (_comboArmedThisCharge && SkillCheck != null)
                 {
                     SkillCheck.Begin(LiveBallTriggerReason.Airborne, chaosEnabled: true);
+                    _actionSlowMoEngaged = true;
+                    _actionComboChainCount = 0;
                 }
                 IsInCancelZone = true;
                 CurrentCharge01 = 0f;
@@ -1756,7 +1906,7 @@ namespace BallKick.Game
                 _comboArmedThisCharge = false;
                 _currentPointerDrag = Vector2.zero;
                 _dragAim?.Cancel();
-                SkillCheck?.Reset();
+                EndActionComboSlowMo();
                 CurrentCharge01 = 0f;
                 IsInCancelZone = false;
                 ShowToast("Kick cancelled");
@@ -1767,7 +1917,19 @@ namespace BallKick.Game
                 _dragAim?.UpdateDrag(pointerPos.x, pointerPos.y);
                 if (SkillCheck != null && SkillCheck.IsActive)
                 {
-                    SkillCheck.AdvanceMs(Mathf.RoundToInt(Time.deltaTime * 1000f));
+                    SkillCheck.AdvanceChainMs(Mathf.RoundToInt(Time.unscaledDeltaTime * 1000f), out bool missedCycle);
+                    if (missedCycle)
+                    {
+                        _pointerCharging = false;
+                        _comboArmedThisCharge = false;
+                        var missCmd = BuildCurrentKeyboardKick(cancelled: false, consumeId: true);
+                        EndActionComboSlowMo();
+                        World.ApplyKick(missCmd);
+                        ProcessSimEvents(World.DrainEvents());
+                        CurrentCharge01 = 0f;
+                        IsInCancelZone = false;
+                        ShowToast("TOO LATE — COMBO ENDED");
+                    }
                 }
                 var preview = _dragAim != null
                     ? _dragAim.Preview(camFwd, camRight, CurrentSpin, 0)
@@ -1794,28 +1956,30 @@ namespace BallKick.Game
                 if (!cmd.IsCancelled)
                 {
                     _currentAimDirXZ = new Vector3(cmd.AimDir.X, 0f, cmd.AimDir.Z).normalized;
-                    if (SkillCheck != null && SkillCheck.IsActive)
+                    if (SkillCheck != null && SkillCheck.IsActive && _actionSlowMoEngaged)
                     {
-                        var outcome = SkillCheck.Release(chaosEnabled: true);
-                        ApplySkillCheckOutcome(outcome);
-                    }
-                    if (fireAerial)
-                    {
-                        int bonus = Config != null ? Config.PlayerMove.AirComboBonusMultiplierInt : 1;
-                        World.ApplyAerialComboKick(cmd, bonusMultiplierInt: bonus);
-                        RecordAchievementMetric("aerialCombos", 1, isCumulativeDelta: true);
-                        _avatarRig?.TriggerKickSwing(aerial: true);
-                        ShowToast($"AIR COMBO! ({World.ComboMultiplier}x)");
+                        HandleComboChainRelease(cmd, isAerial: fireAerial);
                     }
                     else
                     {
-                        World.ApplyKick(cmd);
+                        if (fireAerial)
+                        {
+                            int bonus = Config != null ? Config.PlayerMove.AirComboBonusMultiplierInt : 1;
+                            World.ApplyAerialComboKick(cmd, bonusMultiplierInt: bonus);
+                            RecordAchievementMetric("aerialCombos", 1, isCumulativeDelta: true);
+                            _avatarRig?.TriggerKickSwing(aerial: true);
+                            ShowToast($"AIR COMBO! ({World.ComboMultiplier}x)");
+                        }
+                        else
+                        {
+                            World.ApplyKick(cmd);
+                        }
+                        ProcessSimEvents(World.DrainEvents());
                     }
-                    ProcessSimEvents(World.DrainEvents());
                 }
                 else
                 {
-                    SkillCheck?.Reset();
+                    EndActionComboSlowMo();
                     ShowToast("Cancelled (short drag)");
                 }
                 CurrentCharge01 = 0f;
@@ -2307,6 +2471,7 @@ namespace BallKick.Game
 
         public void RestartDemo()
         {
+            EndActionComboSlowMo();
             World.Reset();
             Player?.Reset(CurrentRoom.TeePosition, SimVec3.Forward);
             _currentAimDirXZ = Vector3.forward;
@@ -2356,6 +2521,31 @@ namespace BallKick.Game
             _receiptStyle = new GUIStyle(GUI.skin.label) { fontSize = 12, alignment = TextAnchor.MiddleLeft, normal = { textColor = Palette.HudTextLight } };
             _bannerTitleStyle = new GUIStyle(GUI.skin.label) { fontSize = 28, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, normal = { textColor = Palette.HudTextLight } };
             _buttonStyle = new GUIStyle(GUI.skin.button) { fontSize = 12, fontStyle = FontStyle.Bold };
+        }
+
+        private void DrawScreenTargetReticle(Vector3 worldPos, string label, Color color, float vw, float vh, float uiScale)
+        {
+            Vector3 sp = _cam.WorldToScreenPoint(worldPos);
+            if (sp.z <= 0.1f) return;
+            float sx = sp.x / uiScale;
+            float sy = (Screen.height - sp.y) / uiScale;
+            if (sx < 20f || sx > vw - 20f || sy < 20f || sy > vh - 20f) return;
+
+            float half = 22f;
+            float leg = 9f;
+            float th = 2.5f;
+            DrawRect(new Rect(sx - half, sy - half, leg, th), color);
+            DrawRect(new Rect(sx - half, sy - half, th, leg), color);
+            DrawRect(new Rect(sx + half - leg, sy - half, leg, th), color);
+            DrawRect(new Rect(sx + half - th, sy - half, th, leg), color);
+            DrawRect(new Rect(sx - half, sy + half - th, leg, th), color);
+            DrawRect(new Rect(sx - half, sy + half - leg, th, leg), color);
+            DrawRect(new Rect(sx + half - leg, sy + half - th, leg, th), color);
+            DrawRect(new Rect(sx + half - th, sy + half - leg, th, leg), color);
+            Color prev = _receiptStyle.normal.textColor;
+            _receiptStyle.normal.textColor = color;
+            GUI.Label(new Rect(sx - 56f, sy - half - 18f, 112f, 16f), label, _receiptStyle);
+            _receiptStyle.normal.textColor = prev;
         }
 
         private void DrawRect(Rect r, Color c)
@@ -2561,7 +2751,15 @@ namespace BallKick.Game
             if (GUI.Button(new Rect(vw - 236, 88, 208, 24), ReduceMotion ? "Reduce Motion: ON (M)" : "Reduce Motion: OFF (M)", _buttonStyle)) ReduceMotion = !ReduceMotion;
             if (GUI.Button(new Rect(vw - 236, 116, 208, 24), _showTuningDrawer ? "Hide Ball & Physics" : "Ball & Physics Tuning", _buttonStyle)) _showTuningDrawer = !_showTuningDrawer;
 
-            // Charge bar or live-ball SMACK! skill-check timing ring while aiming.
+            // Charge bar or live-ball SMACK! skill-check timing ring while aiming / super-slo-mo.
+            if (IsActionSlowMoActive)
+            {
+                Color sloEdge = new Color(Palette.TvScreenGlow.r, Palette.TvScreenGlow.g, Palette.TvScreenGlow.b, 0.45f);
+                DrawRect(new Rect(0, 0, vw, 6), sloEdge);
+                DrawRect(new Rect(0, vh - 6, vw, 6), sloEdge);
+                DrawRect(new Rect(0, 0, 6, vh), sloEdge);
+                DrawRect(new Rect(vw - 6, 0, 6, vh), sloEdge);
+            }
             if (SkillCheck != null && SkillCheck.IsActive)
             {
                 var tier = SkillCheck.CurrentTier;
@@ -2571,7 +2769,9 @@ namespace BallKick.Game
                 DrawRect(new Rect(bx - 12, by - 40, bw + 24, 78), new Color(0.08f, 0.07f, 0.06f, 0.94f));
                 Color prevH = _headerStyle.normal.textColor;
                 _headerStyle.normal.textColor = SkillCheck.IsInSweetSpot() ? Palette.HudSuccessGreen : Palette.HudAccentGold;
-                GUI.Label(new Rect(bx, by - 36, bw, 24), $"{tier.SmackWord}  (Tier {tier.TierId} • {tier.DamageMultiplierInt}x)", _headerStyle);
+                string promptTail = _awaitingChainInput ? " • TAP K / CLICK!" : "";
+                string sloTag = IsActionSlowMoActive ? $"[SLO-MO x{_actionComboChainCount + 1}] " : "";
+                GUI.Label(new Rect(bx, by - 36, bw, 24), $"{sloTag}{tier.SmackWord} (T{tier.TierId} • {tier.DamageMultiplierInt}x){promptTail}", _headerStyle);
                 _headerStyle.normal.textColor = prevH;
                 DrawRect(new Rect(bx, by, bw, 22), Palette.ShadowDeep);
                 // Sweet-spot target zone.
@@ -2687,6 +2887,25 @@ namespace BallKick.Game
                 _headerStyle.normal.textColor = Palette.HudSuccessGreen;
                 GUI.Label(new Rect(tx + 8, ty + 5, tw - 16, 20), _achievementToastText, _headerStyle);
                 _headerStyle.normal.textColor = prevT;
+            }
+
+            // Screen-space target reticles on Authority Figure knees (Warn/Chase) and live remote players.
+            if (CurrentScreen == AppScreen.Playing && _cam != null)
+            {
+                if (Authority != null && (Authority.State == AuthorityState.Warn || Authority.State == AuthorityState.Chase) && _authorityView != null)
+                {
+                    DrawScreenTargetReticle(_authorityView.KneeWorldPosition, "AIM KNEES", Palette.HudAccentGold, vw, vh, uiScale);
+                }
+                if (SharedSession != null)
+                {
+                    var visPeers = SharedSession.GetVisibleRemotePeers();
+                    for (int i = 0; i < visPeers.Count; i++)
+                    {
+                        var peer = visPeers[i];
+                        if (!peer.IsLive) continue;
+                        DrawScreenTargetReticle(ToUnity(peer.PlayerPosition) + Vector3.up * 0.85f, $"TARGET: {peer.DisplayName}", Palette.TvScreenGlow, vw, vh, uiScale);
+                    }
+                }
             }
 
             // High-contrast Authority Chase / Knee-Shot alert pill.
