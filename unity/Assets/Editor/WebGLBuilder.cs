@@ -40,47 +40,25 @@ namespace BallKick.Editor
             PlayerSettings.WebGL.memorySize = 256;
             PlayerSettings.WebGL.dataCaching = true;
 
-            var namedTarget = UnityEditor.Build.NamedBuildTarget.WebGL;
-            string prevDefines = PlayerSettings.GetScriptingDefineSymbols(namedTarget);
-            string nextDefines = prevDefines;
-            if (enableDemoDefine && !prevDefines.Contains("BALLKICK_WEBGL_DEMO"))
+            var options = new BuildPlayerOptions
             {
-                nextDefines = string.IsNullOrWhiteSpace(prevDefines)
-                    ? "BALLKICK_WEBGL_DEMO"
-                    : prevDefines + ";BALLKICK_WEBGL_DEMO";
+                scenes = new[] { ScenePath },
+                locationPathName = OutputDir,
+                target = BuildTarget.WebGL,
+                options = BuildOptions.None,
+                extraScriptingDefines = enableDemoDefine
+                    ? new[] { "BALLKICK_WEBGL_DEMO" }
+                    : Array.Empty<string>()
+            };
+
+            Debug.Log($"[WebGLBuilder] Starting WebGL build -> {OutputDir} (demo={enableDemoDefine})");
+            BuildReport report = BuildPipeline.BuildPlayer(options);
+            if (report.summary.result != BuildResult.Succeeded)
+            {
+                throw new Exception($"[WebGLBuilder] Build failed: {report.summary.result} ({report.summary.totalErrors} error(s))");
             }
 
-            try
-            {
-                if (nextDefines != prevDefines)
-                {
-                    PlayerSettings.SetScriptingDefineSymbols(namedTarget, nextDefines);
-                }
-
-                var options = new BuildPlayerOptions
-                {
-                    scenes = new[] { ScenePath },
-                    locationPathName = OutputDir,
-                    target = BuildTarget.WebGL,
-                    options = BuildOptions.None
-                };
-
-                Debug.Log($"[WebGLBuilder] Starting WebGL build -> {OutputDir} (demo={enableDemoDefine})");
-                BuildReport report = BuildPipeline.BuildPlayer(options);
-                if (report.summary.result != BuildResult.Succeeded)
-                {
-                    throw new Exception($"[WebGLBuilder] Build failed: {report.summary.result} ({report.summary.totalErrors} error(s))");
-                }
-
-                Debug.Log($"[WebGLBuilder] SUCCEEDED ({report.summary.totalSize / (1024 * 1024)} MB in {report.summary.totalTime.TotalSeconds:F1}s) -> {OutputDir}");
-            }
-            finally
-            {
-                if (nextDefines != prevDefines)
-                {
-                    PlayerSettings.SetScriptingDefineSymbols(namedTarget, prevDefines);
-                }
-            }
+            Debug.Log($"[WebGLBuilder] SUCCEEDED ({report.summary.totalSize / (1024 * 1024)} MB in {report.summary.totalTime.TotalSeconds:F1}s) -> {OutputDir}");
         }
     }
 }

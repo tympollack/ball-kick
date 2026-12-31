@@ -11,8 +11,11 @@ $LogFile = Join-Path $RepoRoot "Builds\webgl-build.log"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Write-Host "[build_webgl] Building WebGL Staging Demo -> $OutDir"
 
-$UnityCli = Join-Path $env:LOCALAPPDATA "Unity\bin\unity.exe"
-if (-not (Test-Path $UnityCli)) {
+$UnityCli = $null
+if ($env:LOCALAPPDATA) {
+    $UnityCli = Join-Path $env:LOCALAPPDATA "Unity/bin/unity.exe"
+}
+if (-not $UnityCli -or -not (Test-Path $UnityCli)) {
     $cmd = Get-Command unity -ErrorAction SilentlyContinue
     if ($cmd) { $UnityCli = $cmd.Source }
 }

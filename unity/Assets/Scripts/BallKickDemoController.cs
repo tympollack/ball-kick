@@ -222,6 +222,107 @@ namespace BallKick.Game
         private bool _touchKickHold;
         private bool _touchKickUpQueued;
         private bool _touchKickWasActive;
+        private bool _pointerConsumedByUi;
+
+        private sealed class GuiHitZone
+        {
+            public Rect Rect;
+            public string Key;
+            public Action OnClick;
+            public Action OnHold;
+        }
+        private readonly List<GuiHitZone> _guiHitZones = new List<GuiHitZone>(64);
+        private readonly Dictionary<string, float> _lastZoneClickTime = new Dictionary<string, float>(StringComparer.Ordinal);
+
+        private void TryFireZone(string key, Action action)
+        {
+            if (action == null) return;
+            float now = Time.unscaledTime;
+            if (!string.IsNullOrEmpty(key) && _lastZoneClickTime.TryGetValue(key, out float last) && (now - last) < 0.12f)
+            {
+                return;
+            }
+            if (!string.IsNullOrEmpty(key)) _lastZoneClickTime[key] = now;
+            action();
+        }
+
+        private void UiButton(Rect rect, string text, GUIStyle style, Action onClick)
+        {
+            string key = $"{text}:{Mathf.RoundToInt(rect.x)}:{Mathf.RoundToInt(rect.y)}";
+            if (Event.current != null && Event.current.type == EventType.Repaint)
+            {
+                _guiHitZones.Add(new GuiHitZone { Rect = rect, Key = key, OnClick = onClick });
+            }
+            if (GUI.Button(rect, text, style))
+            {
+                TryFireZone(key, onClick);
+            }
+        }
+
+        private void UiHoldButton(Rect rect, string text, GUIStyle style, Action onHold)
+        {
+            if (Event.current != null && Event.current.type == EventType.Repaint)
+            {
+                _guiHitZones.Add(new GuiHitZone { Rect = rect, OnHold = onHold });
+            }
+            if (GUI.RepeatButton(rect, text, style))
+            {
+                onHold?.Invoke();
+            }
+        }
+
+        private void ProcessInputSystemUiTouches()
+        {
+            _pointerConsumedByUi = false;
+            if (_guiHitZones.Count == 0) return;
+            float scale = Mathf.Max(0.5f, _lastUiScale);
+
+            var touch = Touchscreen.current;
+            if (touch != null)
+            {
+                var touches = touch.touches;
+                for (int t = 0; t < touches.Count; t++)
+                {
+                    var tc = touches[t];
+                    bool pressed = tc.press.isPressed;
+                    bool justPressed = tc.press.wasPressedThisFrame;
+                    if (!pressed && !justPressed) continue;
+
+                    Vector2 sp = tc.position.ReadValue();
+                    Vector2 gp = new Vector2(sp.x / scale, (Screen.height - sp.y) / scale);
+                    for (int i = _guiHitZones.Count - 1; i >= 0; i--)
+                    {
+                        var z = _guiHitZones[i];
+                        if (!z.Rect.Contains(gp)) continue;
+                        _pointerConsumedByUi = true;
+                        if (pressed && z.OnHold != null) z.OnHold();
+                        if (justPressed && z.OnClick != null) TryFireZone(z.Key, z.OnClick);
+                        break;
+                    }
+                }
+            }
+
+            var mouse = Mouse.current;
+            if (mouse != null)
+            {
+                bool held = mouse.leftButton.isPressed;
+                bool down = mouse.leftButton.wasPressedThisFrame;
+                if (held || down)
+                {
+                    Vector2 sp = mouse.position.ReadValue();
+                    Vector2 gp = new Vector2(sp.x / scale, (Screen.height - sp.y) / scale);
+                    for (int i = _guiHitZones.Count - 1; i >= 0; i--)
+                    {
+                        var z = _guiHitZones[i];
+                        if (!z.Rect.Contains(gp)) continue;
+                        _pointerConsumedByUi = true;
+                        if (held && z.OnHold != null) z.OnHold();
+                        if (down && z.OnClick != null) TryFireZone(z.Key, z.OnClick);
+                        break;
+                    }
+                }
+            }
+        }
 
         private static bool IsMockModeOptedIn()
         {
@@ -1550,6 +1651,7 @@ namespace BallKick.Game
             }
 
             HandleGlobalHotkeys();
+            ProcessInputSystemUiTouches();
             float simDt = Time.deltaTime * ActionSlowMoScale;
             if (CurrentScreen == AppScreen.Playing)
             {
@@ -1907,14 +2009,14 @@ namespace BallKick.Game
 
             bool escCancel = kb != null && kb.escapeKey.wasPressedThisFrame;
 
-            if (pointerDown && _awaitingChainInput && IsActionSlowMoActive && !IsPointerOverOverlay(pointerPos))
+            if (pointerDown && _awaitingChainInput && IsActionSlowMoActive && !_pointerConsumedByUi && !IsPointerOverOverlay(pointerPos))
             {
                 var nextCmd = BuildCurrentKeyboardKick(cancelled: false, consumeId: true);
                 HandleComboChainRelease(nextCmd, isAerial: _comboArmedThisCharge);
                 return;
             }
 
-            if (pointerDown && !_pointerCharging && !IsPointerOverOverlay(pointerPos))
+            if (pointerDown && !_pointerCharging && !_pointerConsumedByUi && !IsPointerOverOverlay(pointerPos))
             {
                 _pointerCharging = true;
                 _comboArmedThisCharge = Player != null && Player.IsAirborne && Player.IsWithinComboKickRadius(World.Ball.Position, World.Ball.IsInFlight);
@@ -2527,6 +2629,10 @@ namespace BallKick.Game
             float scale = Mathf.Max(0.5f, _lastUiScale);
             float vw = Screen.width / scale;
             Vector2 guiPos = new Vector2(screenPos.x / scale, (Screen.height - screenPos.y) / scale);
+            for (int i = 0; i < _guiHitZones.Count; i++)
+            {
+                if (_guiHitZones[i].Rect.Contains(guiPos)) return true;
+            }
             float leftH = _showTuningDrawer ? 544f : 220f;
             if (new Rect(12, 12, 306, leftH).Contains(guiPos)) return true;
             float rw = 476f;
@@ -2596,6 +2702,10 @@ namespace BallKick.Game
         private void OnGUI()
         {
             CaptureGuiKeyboardEvent(Event.current);
+            if (Event.current != null && Event.current.type == EventType.Repaint)
+            {
+                _guiHitZones.Clear();
+            }
             EnsureGuiStyles();
             float uiScale = Mathf.Clamp(Screen.height / 1080f, 0.72f, 1.65f);
             _lastUiScale = uiScale;
@@ -2661,18 +2771,14 @@ namespace BallKick.Game
             DrawRect(new Rect(rx, 16, rw, 64), new Color(0.10f, 0.09f, 0.08f, 0.88f));
             for (int i = 0; i < _rooms.Count; i++)
             {
+                int roomIdx = i;
                 bool active = i == CurrentRoomIndex;
                 string lbl = active ? $"[{_rooms[i].DisplayName}]" : _rooms[i].DisplayName;
-                if (GUI.Button(new Rect(rx + 8 + i * 155, 22, 149, 24), lbl, _buttonStyle))
-                {
-                    LoadRoom(i, _selectedMode);
-                }
+                UiButton(new Rect(rx + 8 + i * 155, 22, 149, 24), lbl, _buttonStyle, () => LoadRoom(roomIdx, _selectedMode));
             }
             string modeLabel = _selectedMode == TrialMode.MaxDamageIn60s ? "Mode: 60s Max Damage (click to switch)" : "Mode: Clear All Targets (click to switch)";
-            if (GUI.Button(new Rect(rx + 8, 50, rw - 16, 22), modeLabel, _buttonStyle))
-            {
-                LoadRoom(CurrentRoomIndex, _selectedMode == TrialMode.ClearAllTargets ? TrialMode.MaxDamageIn60s : TrialMode.ClearAllTargets);
-            }
+            UiButton(new Rect(rx + 8, 50, rw - 16, 22), modeLabel, _buttonStyle, () =>
+                LoadRoom(CurrentRoomIndex, _selectedMode == TrialMode.ClearAllTargets ? TrialMode.MaxDamageIn60s : TrialMode.ClearAllTargets));
 
             // Compact ball-modifier loadout bar (single-verb; zero extra gameplay buttons).
             string[] presets = { "plain", "ballistic", "armored", "explosive" };
@@ -2680,11 +2786,9 @@ namespace BallKick.Game
             DrawRect(new Rect(16, 132, 298, 32), new Color(0.10f, 0.09f, 0.08f, 0.88f));
             for (int m = 0; m < presets.Length; m++)
             {
-                bool active = ActiveModifierPreset == presets[m];
-                if (GUI.Button(new Rect(20 + m * 73, 136, 70, 24), active ? $"[{presetLabels[m]}]" : presetLabels[m], _buttonStyle))
-                {
-                    SetModifierPreset(presets[m]);
-                }
+                string p = presets[m];
+                bool active = ActiveModifierPreset == p;
+                UiButton(new Rect(20 + m * 73, 136, 70, 24), active ? $"[{presetLabels[m]}]" : presetLabels[m], _buttonStyle, () => SetModifierPreset(p));
             }
 
             // Damage / blast scale slider.
@@ -2782,11 +2886,11 @@ namespace BallKick.Game
             GUI.Label(new Rect(vw - 236, 22, 110, 32), timerText, _valueStyle);
             _valueStyle.normal.textColor = prevColor;
 
-            if (GUI.Button(new Rect(vw - 120, 24, 92, 26), "Restart (R)", _buttonStyle)) RestartDemo();
-            if (GUI.Button(new Rect(vw - 236, 60, 100, 24), "Menu (Esc)", _buttonStyle)) TogglePause();
-            if (GUI.Button(new Rect(vw - 130, 60, 102, 24), "Settings", _buttonStyle)) OpenSettings(AppScreen.Playing);
-            if (GUI.Button(new Rect(vw - 236, 88, 208, 24), ReduceMotion ? "Reduce Motion: ON (M)" : "Reduce Motion: OFF (M)", _buttonStyle)) ReduceMotion = !ReduceMotion;
-            if (GUI.Button(new Rect(vw - 236, 116, 208, 24), _showTuningDrawer ? "Hide Ball & Physics" : "Ball & Physics Tuning", _buttonStyle)) _showTuningDrawer = !_showTuningDrawer;
+            UiButton(new Rect(vw - 120, 24, 92, 26), "Restart (R)", _buttonStyle, RestartDemo);
+            UiButton(new Rect(vw - 236, 60, 100, 24), "Menu (Esc)", _buttonStyle, TogglePause);
+            UiButton(new Rect(vw - 130, 60, 102, 24), "Settings", _buttonStyle, () => OpenSettings(AppScreen.Playing));
+            UiButton(new Rect(vw - 236, 88, 208, 24), ReduceMotion ? "Reduce Motion: ON (M)" : "Reduce Motion: OFF (M)", _buttonStyle, () => ReduceMotion = !ReduceMotion);
+            UiButton(new Rect(vw - 236, 116, 208, 24), _showTuningDrawer ? "Hide Ball & Physics" : "Ball & Physics Tuning", _buttonStyle, () => _showTuningDrawer = !_showTuningDrawer);
 
             // Charge bar or live-ball SMACK! skill-check timing ring while aiming / super-slo-mo.
             if (IsActionSlowMoActive)
@@ -2885,20 +2989,20 @@ namespace BallKick.Game
                 DrawRect(new Rect(dx, dy, dw, dh), new Color(0.07f, 0.07f, 0.08f, 0.96f));
                 GUI.Label(new Rect(dx + 10, dy + 6, dw - 20, 20), "DEV OVERLAY (` / F1) — SANDBOX TRIGGERS", _headerStyle);
                 GUI.Label(new Rect(dx + 10, dy + 26, dw - 20, 18), $"Stage: {WindowController.CurrentStage.StageId} • Seed {WindowController.CurrentSeedInt} • HP {SharedStructure.CurrentHpInt}", _receiptStyle);
-                if (GUI.Button(new Rect(dx + 10, dy + 50, 146, 24), "Rotate Seed", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.RotateSeed);
-                if (GUI.Button(new Rect(dx + 162, dy + 50, 148, 24), WindowController.IsPaused ? "Resume Clock" : "Pause Clock", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.ToggleWindowPause);
-                if (GUI.Button(new Rect(dx + 10, dy + 78, 146, 24), "+30s Window", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.AddWindowSeconds);
-                if (GUI.Button(new Rect(dx + 162, dy + 78, 148, 24), "Close Room Now", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.CloseRoomNow);
-                if (GUI.Button(new Rect(dx + 10, dy + 106, 146, 24), "Set HP = 1", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.SetHpToOne);
-                if (GUI.Button(new Rect(dx + 162, dy + 106, 148, 24), "Reset Yard", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.ResetYard);
-                if (GUI.Button(new Rect(dx + 10, dy + 134, 146, 24), "Spawn Dummy Ghost", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.SpawnDummyGhost);
-                if (GUI.Button(new Rect(dx + 162, dy + 134, 148, 24), "Sim Disconnect", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.SimulateDisconnect);
-                if (GUI.Button(new Rect(dx + 10, dy + 162, 146, 24), "Force Warn", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.ForceWarn);
-                if (GUI.Button(new Rect(dx + 162, dy + 162, 148, 24), "Force Chase", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.ForceChase);
-                if (GUI.Button(new Rect(dx + 10, dy + 190, 146, 24), "Force Knee Hit", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.ForceKneeStagger);
-                if (GUI.Button(new Rect(dx + 162, dy + 190, 148, 24), ChaosEnabled ? "Chaos: ON" : "Chaos: OFF", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.ToggleChaosMode);
-                if (GUI.Button(new Rect(dx + 10, dy + 218, 146, 24), "+ Spawn Peer Bot", _buttonStyle)) SpawnPeerBot();
-                if (GUI.Button(new Rect(dx + 162, dy + 218, 148, 24), "Clear Peers", _buttonStyle)) ClearPeerBots();
+                UiButton(new Rect(dx + 10, dy + 50, 146, 24), "Rotate Seed", _buttonStyle, () => TriggerBus.Fire(RoomTriggerCommand.RotateSeed));
+                UiButton(new Rect(dx + 162, dy + 50, 148, 24), WindowController.IsPaused ? "Resume Clock" : "Pause Clock", _buttonStyle, () => TriggerBus.Fire(RoomTriggerCommand.ToggleWindowPause));
+                UiButton(new Rect(dx + 10, dy + 78, 146, 24), "+30s Window", _buttonStyle, () => TriggerBus.Fire(RoomTriggerCommand.AddWindowSeconds));
+                UiButton(new Rect(dx + 162, dy + 78, 148, 24), "Close Room Now", _buttonStyle, () => TriggerBus.Fire(RoomTriggerCommand.CloseRoomNow));
+                UiButton(new Rect(dx + 10, dy + 106, 146, 24), "Set HP = 1", _buttonStyle, () => TriggerBus.Fire(RoomTriggerCommand.SetHpToOne));
+                UiButton(new Rect(dx + 162, dy + 106, 148, 24), "Reset Yard", _buttonStyle, () => TriggerBus.Fire(RoomTriggerCommand.ResetYard));
+                UiButton(new Rect(dx + 10, dy + 134, 146, 24), "Spawn Dummy Ghost", _buttonStyle, () => TriggerBus.Fire(RoomTriggerCommand.SpawnDummyGhost));
+                UiButton(new Rect(dx + 162, dy + 134, 148, 24), "Sim Disconnect", _buttonStyle, () => TriggerBus.Fire(RoomTriggerCommand.SimulateDisconnect));
+                UiButton(new Rect(dx + 10, dy + 162, 146, 24), "Force Warn", _buttonStyle, () => TriggerBus.Fire(RoomTriggerCommand.ForceWarn));
+                UiButton(new Rect(dx + 162, dy + 162, 148, 24), "Force Chase", _buttonStyle, () => TriggerBus.Fire(RoomTriggerCommand.ForceChase));
+                UiButton(new Rect(dx + 10, dy + 190, 146, 24), "Force Knee Hit", _buttonStyle, () => TriggerBus.Fire(RoomTriggerCommand.ForceKneeStagger));
+                UiButton(new Rect(dx + 162, dy + 190, 148, 24), ChaosEnabled ? "Chaos: ON" : "Chaos: OFF", _buttonStyle, () => TriggerBus.Fire(RoomTriggerCommand.ToggleChaosMode));
+                UiButton(new Rect(dx + 10, dy + 218, 146, 24), "+ Spawn Peer Bot", _buttonStyle, SpawnPeerBot);
+                UiButton(new Rect(dx + 162, dy + 218, 148, 24), "Clear Peers", _buttonStyle, ClearPeerBots);
                 if (SharedSession != null && Presence != null)
                 {
                     string modeLbl = UsingRealtimeTransport ? "REALTIME" : "LOOPBACK";
@@ -2982,17 +3086,17 @@ namespace BallKick.Game
             {
                 float padX = 22f;
                 float padY = vh - 196f;
-                if (GUI.RepeatButton(new Rect(padX + 60, padY, 56, 56), "▲", _buttonStyle)) _touchMoveForward = 1f;
-                if (GUI.RepeatButton(new Rect(padX, padY + 60, 56, 56), "◄", _buttonStyle)) _touchMoveRight = -1f;
-                if (GUI.RepeatButton(new Rect(padX + 120, padY + 60, 56, 56), "►", _buttonStyle)) _touchMoveRight = 1f;
-                if (GUI.RepeatButton(new Rect(padX + 60, padY + 120, 56, 56), "▼", _buttonStyle)) _touchMoveForward = -1f;
+                UiHoldButton(new Rect(padX + 60, padY, 56, 56), "▲", _buttonStyle, () => _touchMoveForward = 1f);
+                UiHoldButton(new Rect(padX, padY + 60, 56, 56), "◄", _buttonStyle, () => _touchMoveRight = -1f);
+                UiHoldButton(new Rect(padX + 120, padY + 60, 56, 56), "►", _buttonStyle, () => _touchMoveRight = 1f);
+                UiHoldButton(new Rect(padX + 60, padY + 120, 56, 56), "▼", _buttonStyle, () => _touchMoveForward = -1f);
 
                 float actX = vw - 208f;
                 float actY = vh - 190f;
                 string kickLbl = IsActionSlowMoActive ? "TAP!" : "KICK";
-                if (GUI.RepeatButton(new Rect(actX + 94, actY, 92, 74), kickLbl, _buttonStyle)) _touchKickHold = true;
-                if (GUI.Button(new Rect(actX, actY + 86, 92, 66), "JUMP", _buttonStyle)) _touchJumpQueued = true;
-                if (GUI.Button(new Rect(actX + 102, actY + 86, 84, 66), "RESET", _buttonStyle)) RestartDemo();
+                UiHoldButton(new Rect(actX + 94, actY, 92, 74), kickLbl, _buttonStyle, () => _touchKickHold = true);
+                UiButton(new Rect(actX, actY + 86, 92, 66), "JUMP", _buttonStyle, () => _touchJumpQueued = true);
+                UiButton(new Rect(actX + 102, actY + 86, 84, 66), "RESET", _buttonStyle, RestartDemo);
             }
 
             // Bottom control hint.
@@ -3047,12 +3151,9 @@ namespace BallKick.Game
                     GUI.Label(new Rect(mx + 28, my + 106 + i * 22, mw - 56, 20), $"• {item.Label}  ({HudFormatter.FormatMultiplier(item.Multiplier)})  +{HudFormatter.FormatCurrencyUsd(item.DamageUsd)}", _receiptStyle);
                 }
 
-                if (GUI.Button(new Rect(mx + 34, my + mh - 48, 184, 34), "Play Again (R)", _buttonStyle)) RestartDemo();
+                UiButton(new Rect(mx + 34, my + mh - 48, 184, 34), "Play Again (R)", _buttonStyle, RestartDemo);
                 int nextIdx = (CurrentRoomIndex + 1) % _rooms.Count;
-                if (GUI.Button(new Rect(mx + mw - 218, my + mh - 48, 184, 34), $"Next: {_rooms[nextIdx].DisplayName}", _buttonStyle))
-                {
-                    LoadRoom(nextIdx, _selectedMode);
-                }
+                UiButton(new Rect(mx + mw - 218, my + mh - 48, 184, 34), $"Next: {_rooms[nextIdx].DisplayName}", _buttonStyle, () => LoadRoom(nextIdx, _selectedMode));
             }
 
             GUI.matrix = prevMatrix;
@@ -3076,39 +3177,25 @@ namespace BallKick.Game
             string dailyDate = DailyEventSelector.FormatBucketDate(ActiveDailyBucketKey);
 
             // Three core play modes.
-            if (GUI.Button(new Rect(mx + 38, my + 100, mw - 76, 48), $"DAILY EVENT  —  {dailyDate}  •  {_rooms[dailyRoomIdx].DisplayName}", _buttonStyle))
-            {
-                StartPlayMode(GamePlayMode.DailyEvent, dailyRoomIdx);
-            }
+            UiButton(new Rect(mx + 38, my + 100, mw - 76, 48), $"DAILY EVENT  —  {dailyDate}  •  {_rooms[dailyRoomIdx].DisplayName}", _buttonStyle, () => StartPlayMode(GamePlayMode.DailyEvent, dailyRoomIdx));
             GUI.Label(new Rect(mx + 38, my + 150, mw - 76, 18), "One shared room • Unlimited drop-ins • Wild ball mods active", _smallStyle);
 
-            if (GUI.Button(new Rect(mx + 38, my + 180, mw - 76, 46), $"TIME TRIAL  —  {_rooms[CurrentRoomIndex].DisplayName} (Par Medals)", _buttonStyle))
-            {
-                StartPlayMode(GamePlayMode.TimeTrial, CurrentRoomIndex);
-            }
+            UiButton(new Rect(mx + 38, my + 180, mw - 76, 46), $"TIME TRIAL  —  {_rooms[CurrentRoomIndex].DisplayName} (Par Medals)", _buttonStyle, () => StartPlayMode(GamePlayMode.TimeTrial, CurrentRoomIndex));
             GUI.Label(new Rect(mx + 38, my + 228, mw - 76, 18), "Race the clock: Clear All Targets or 60s Max Damage", _smallStyle);
 
-            if (GUI.Button(new Rect(mx + 38, my + 258, mw - 76, 46), $"OPEN PLAY  —  {_rooms[CurrentRoomIndex].DisplayName} (No Timer)", _buttonStyle))
-            {
-                StartPlayMode(GamePlayMode.OpenPlay, CurrentRoomIndex);
-            }
+            UiButton(new Rect(mx + 38, my + 258, mw - 76, 46), $"OPEN PLAY  —  {_rooms[CurrentRoomIndex].DisplayName} (No Timer)", _buttonStyle, () => StartPlayMode(GamePlayMode.OpenPlay, CurrentRoomIndex));
             GUI.Label(new Rect(mx + 38, my + 306, mw - 76, 18), "Free roam sandbox • Blast walls, test mods, zero timer pressure", _smallStyle);
 
             // Stage quick-pick.
             float bw = (mw - 92) / 3f;
             for (int i = 0; i < _rooms.Count; i++)
             {
+                int roomIdx = i;
                 bool active = i == CurrentRoomIndex;
-                if (GUI.Button(new Rect(mx + 38 + i * (bw + 8), my + 334, bw, 28), active ? $"[{_rooms[i].DisplayName}]" : _rooms[i].DisplayName, _buttonStyle))
-                {
-                    LoadRoom(i, _selectedMode);
-                }
+                UiButton(new Rect(mx + 38 + i * (bw + 8), my + 334, bw, 28), active ? $"[{_rooms[i].DisplayName}]" : _rooms[i].DisplayName, _buttonStyle, () => LoadRoom(roomIdx, _selectedMode));
             }
 
-            if (GUI.Button(new Rect(mx + 38, my + 378, mw - 76, 36), "Settings", _buttonStyle))
-            {
-                OpenSettings(AppScreen.MainMenu);
-            }
+            UiButton(new Rect(mx + 38, my + 378, mw - 76, 36), "Settings", _buttonStyle, () => OpenSettings(AppScreen.MainMenu));
         }
 
         private void DrawPauseOverlay(float vw, float vh)
@@ -3125,14 +3212,14 @@ namespace BallKick.Game
             GUI.Label(new Rect(mx, my + 18, mw, 36), "PAUSED", _bannerTitleStyle);
             GUI.Label(new Rect(mx + 20, my + 56, mw - 40, 20), $"{DailyEventSelector.FormatModeTitle(CurrentPlayMode)}  •  {CurrentRoom.DisplayName}", _smallStyle);
 
-            if (GUI.Button(new Rect(mx + 44, my + 90, mw - 88, 36), "Resume (Esc)", _buttonStyle)) TogglePause();
-            if (GUI.Button(new Rect(mx + 44, my + 134, mw - 88, 36), "Restart Room (R)", _buttonStyle))
+            UiButton(new Rect(mx + 44, my + 90, mw - 88, 36), "Resume (Esc)", _buttonStyle, TogglePause);
+            UiButton(new Rect(mx + 44, my + 134, mw - 88, 36), "Restart Room (R)", _buttonStyle, () =>
             {
                 RestartDemo();
                 CurrentScreen = AppScreen.Playing;
-            }
-            if (GUI.Button(new Rect(mx + 44, my + 178, mw - 88, 36), "Settings", _buttonStyle)) OpenSettings(AppScreen.Paused);
-            if (GUI.Button(new Rect(mx + 44, my + 222, mw - 88, 36), "Main Menu", _buttonStyle)) OpenMainMenu();
+            });
+            UiButton(new Rect(mx + 44, my + 178, mw - 88, 36), "Settings", _buttonStyle, () => OpenSettings(AppScreen.Paused));
+            UiButton(new Rect(mx + 44, my + 222, mw - 88, 36), "Main Menu", _buttonStyle, OpenMainMenu);
         }
 
         private void DrawSettingsOverlay(float vw, float vh)
@@ -3148,14 +3235,8 @@ namespace BallKick.Game
             _bannerTitleStyle.normal.textColor = Palette.HudAccentGold;
             GUI.Label(new Rect(mx, my + 18, mw, 36), "SETTINGS", _bannerTitleStyle);
 
-            if (GUI.Button(new Rect(mx + 42, my + 70, mw - 84, 30), ReduceMotion ? "Reduce Motion: ON (Calm camera & wobble)" : "Reduce Motion: OFF (Full punch & shake)", _buttonStyle))
-            {
-                ReduceMotion = !ReduceMotion;
-            }
-            if (GUI.Button(new Rect(mx + 42, my + 106, mw - 84, 28), ChaosEnabled ? "Chaos / Chases: ON (Authority reacts to damage)" : "Chaos / Chases: OFF (Calm Friendly Toy Mode)", _buttonStyle))
-            {
-                ChaosEnabled = !ChaosEnabled;
-            }
+            UiButton(new Rect(mx + 42, my + 70, mw - 84, 30), ReduceMotion ? "Reduce Motion: ON (Calm camera & wobble)" : "Reduce Motion: OFF (Full punch & shake)", _buttonStyle, () => ReduceMotion = !ReduceMotion);
+            UiButton(new Rect(mx + 42, my + 106, mw - 84, 28), ChaosEnabled ? "Chaos / Chases: ON (Authority reacts to damage)" : "Chaos / Chases: OFF (Calm Friendly Toy Mode)", _buttonStyle, () => ChaosEnabled = !ChaosEnabled);
 
             if (Config != null)
             {
@@ -3169,10 +3250,8 @@ namespace BallKick.Game
 
                 var drag = Config.DragAim;
                 string polarityLabel = drag.DragPolarityInverted ? "Drag Polarity: Slingshot Pull-Back" : "Drag Polarity: Drag Forward";
-                if (GUI.Button(new Rect(mx + 42, my + 182, mw - 84, 30), polarityLabel, _buttonStyle))
-                {
-                    Config.SetDragAim(new DragAimConfig(drag.FullPowerDragViewportHeightPct, drag.DragDeadzoneViewportHeightPct, drag.DragPolarityInverted ? 0 : 1, drag.MinLoftPct, drag.MaxChargeLoftBonusPct, drag.MaxLateralAimPct), markDirty: false);
-                }
+                UiButton(new Rect(mx + 42, my + 182, mw - 84, 30), polarityLabel, _buttonStyle, () =>
+                    Config.SetDragAim(new DragAimConfig(drag.FullPowerDragViewportHeightPct, drag.DragDeadzoneViewportHeightPct, drag.DragPolarityInverted ? 0 : 1, drag.MinLoftPct, drag.MaxChargeLoftBonusPct, drag.MaxLateralAimPct), markDirty: false));
 
                 GUI.Label(new Rect(mx + 42, my + 226, 180, 22), $"Drag Full Power: {drag.FullPowerDragViewportHeightPct}%", _receiptStyle);
                 int newPct = Mathf.RoundToInt(GUI.HorizontalSlider(new Rect(mx + 224, my + 231, mw - 266, 18), drag.FullPowerDragViewportHeightPct, 15, 45));
@@ -3191,20 +3270,17 @@ namespace BallKick.Game
                 }
                 GUI.Label(new Rect(mx + 42, my + 292, mw - 84, 18), Config.IsTuningDirty ? "Active status: Sandbox / Tuned (dev tuning enabled)" : "Active status: Daily Event defaults", _smallStyle);
 
-                if (GUI.Button(new Rect(mx + 42, my + 322, mw - 84, 30), "Reset Settings & Physics to Defaults", _buttonStyle))
+                UiButton(new Rect(mx + 42, my + 322, mw - 84, 30), "Reset Settings & Physics to Defaults", _buttonStyle, () =>
                 {
                     ReduceMotion = false;
                     DamageScale = 1.0f;
                     if (World != null) World.DamageScale = 1.0f;
                     Config.ResetTuningToDefaults();
                     if (World != null) World.ApplyBankPhysicsTuning(Config.BankPhysics);
-                }
+                });
             }
 
-            if (GUI.Button(new Rect(mx + 42, my + 366, mw - 84, 36), "Back", _buttonStyle))
-            {
-                CurrentScreen = _settingsReturnScreen;
-            }
+            UiButton(new Rect(mx + 42, my + 366, mw - 84, 36), "Back", _buttonStyle, () => CurrentScreen = _settingsReturnScreen);
         }
     }
 }
