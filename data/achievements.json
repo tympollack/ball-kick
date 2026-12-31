@@ -1,0 +1,214 @@
+{
+  "schemaVersion": "1.0.0",
+  "appId": "ballkick",
+  "achievements": [
+    {
+      "id": "ballkick:first_break",
+      "name": "Oops, My Bad",
+      "description": "Break your very first prop in any clean run.",
+      "points": 25,
+      "icon": "sparkles",
+      "category": "milestone",
+      "rarity": "common",
+      "trackId": "wrecking_101",
+      "allowClientUnlock": false,
+      "criteria": {
+        "type": "cumulative",
+        "metric": "propsBroken",
+        "operator": "gte",
+        "targetValue": 1
+      }
+    },
+    {
+      "id": "ballkick:heavy_hitter",
+      "name": "Insurance Nightmare",
+      "description": "Rack up $2,500 or more in damage during a single clean run.",
+      "points": 100,
+      "icon": "flame",
+      "category": "mastery",
+      "rarity": "rare",
+      "trackId": "wrecking_101",
+      "allowClientUnlock": false,
+      "criteria": {
+        "type": "threshold",
+        "metric": "runDamageUsd",
+        "operator": "gte",
+        "targetValue": 2500,
+        "scope": "event"
+      }
+    },
+    {
+      "id": "ballkick:chain_starter",
+      "name": "Pinball Panic",
+      "description": "Reach a 3x bank-shot or destruction combo multiplier.",
+      "points": 75,
+      "icon": "zap",
+      "category": "mastery",
+      "rarity": "uncommon",
+      "trackId": "trick_shots",
+      "allowClientUnlock": false,
+      "criteria": {
+        "type": "threshold",
+        "metric": "comboMultiplier",
+        "operator": "gte",
+        "targetValue": 3,
+        "scope": "event"
+      }
+    },
+    {
+      "id": "ballkick:wall_breacher",
+      "name": "Open Concept",
+      "description": "Punch a clean breach hole right through a room wall.",
+      "points": 100,
+      "icon": "hammer",
+      "category": "exploration",
+      "rarity": "rare",
+      "trackId": "wrecking_101",
+      "allowClientUnlock": false,
+      "criteria": {
+        "type": "cumulative",
+        "metric": "wallsBreached",
+        "operator": "gte",
+        "targetValue": 1
+      }
+    },
+    {
+      "id": "ballkick:smack_master",
+      "name": "KA-SMACK!",
+      "description": "Nail a Tier 4 live-ball skill check.",
+      "points": 150,
+      "icon": "bolt",
+      "category": "speed",
+      "rarity": "epic",
+      "trackId": "trick_shots",
+      "allowClientUnlock": false,
+      "criteria": {
+        "type": "threshold",
+        "metric": "smackTierMax",
+        "operator": "gte",
+        "targetValue": 4,
+        "scope": "event"
+      }
+    },
+    {
+      "id": "ballkick:air_combo_ace",
+      "name": "Bicycle Bandit",
+      "description": "Land a mid-air jump combo kick on a moving ball.",
+      "points": 100,
+      "icon": "wind",
+      "category": "mastery",
+      "rarity": "rare",
+      "trackId": "trick_shots",
+      "allowClientUnlock": false,
+      "criteria": {
+        "type": "cumulative",
+        "metric": "aerialCombos",
+        "operator": "gte",
+        "targetValue": 1
+      }
+    },
+    {
+      "id": "ballkick:knee_capper",
+      "name": "Cardboard Shin Guards",
+      "description": "Tag a pursuing authority figure in the knees with a live ball.",
+      "points": 75,
+      "icon": "shield-alert",
+      "category": "secret",
+      "rarity": "uncommon",
+      "trackId": "chaos_crew",
+      "allowClientUnlock": false,
+      "criteria": {
+        "type": "cumulative",
+        "metric": "kneeShots",
+        "operator": "gte",
+        "targetValue": 1
+      }
+    },
+    {
+      "id": "ballkick:eight_ball_oracle",
+      "name": "Signs Point to Chaos",
+      "description": "Trigger a Magic 8-Ball fortune reveal during a run.",
+      "points": 50,
+      "icon": "orbit",
+      "category": "secret",
+      "rarity": "uncommon",
+      "trackId": "chaos_crew",
+      "allowClientUnlock": false,
+      "criteria": {
+        "type": "threshold",
+        "metric": "eightBallFortunes",
+        "operator": "gte",
+        "targetValue": 1,
+        "scope": "event"
+      }
+    },
+    {
+      "id": "ballkick:final_straw",
+      "name": "Final Straw",
+      "description": "Deliver the collapsing blow to the shared Daily Event room structure.",
+      "points": 200,
+      "icon": "trophy",
+      "category": "community",
+      "rarity": "legendary",
+      "trackId": "daily_events",
+      "allowClientUnlock": false,
+      "criteria": {
+        "type": "cumulative",
+        "metric": "finalStrawCount",
+        "operator": "gte",
+        "targetValue": 1
+      }
+    },
+    {
+      "id": "ballkick:daily_regular",
+      "name": "Neighborhood Regular",
+      "description": "Complete 3 clean runs inside the shared Daily Event room.",
+      "points": 100,
+      "icon": "calendar-check",
+      "category": "community",
+      "rarity": "rare",
+      "trackId": "daily_events",
+      "allowClientUnlock": false,
+      "criteria": {
+        "type": "cumulative",
+        "metric": "dailyEventsCompleted",
+        "operator": "gte",
+        "targetValue": 3
+      }
+    },
+    {
+      "id": "ballkick:step_walker_1k",
+      "name": "Warm-Up Walk",
+      "description": "Sync 1,000 lifetime real-world steps into Ball-Kick.",
+      "points": 50,
+      "icon": "footprints",
+      "category": "milestone",
+      "rarity": "common",
+      "trackId": "phygital_steps",
+      "allowClientUnlock": false,
+      "criteria": {
+        "type": "cumulative",
+        "metric": "lifetimeSteps",
+        "operator": "gte",
+        "targetValue": 1000
+      }
+    },
+    {
+      "id": "ballkick:step_runner_10k",
+      "name": "Block Captain",
+      "description": "Sync 10,000 lifetime real-world steps into Ball-Kick.",
+      "points": 150,
+      "icon": "activity",
+      "category": "milestone",
+      "rarity": "epic",
+      "trackId": "phygital_steps",
+      "allowClientUnlock": false,
+      "criteria": {
+        "type": "cumulative",
+        "metric": "lifetimeSteps",
+        "operator": "gte",
+        "targetValue": 10000
+      }
+    }
+  ]
+}

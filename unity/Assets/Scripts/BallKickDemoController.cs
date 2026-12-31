@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using BallKick.Game.Client.AI;
 using BallKick.Game.Client.Avatar;
 using BallKick.Game.Client.CameraRig;
+using BallKick.SimCore.Achievements;
 using BallKick.SimCore.AI;
 using BallKick.SimCore.Commands;
 using BallKick.SimCore.Config;
@@ -15,6 +16,7 @@ using BallKick.SimCore.Levels;
 using BallKick.SimCore.Math;
 using BallKick.SimCore.Modifiers;
 using BallKick.SimCore.Movement;
+using BallKick.SimCore.Multiplayer;
 using BallKick.SimCore.Progression;
 using BallKick.SimCore.Random;
 using BallKick.SimCore.Scoring;
@@ -67,6 +69,9 @@ namespace BallKick.Game
         public StructureHealthResolver SharedStructure { get; private set; }
         public RoomPresenceBridge Presence { get; private set; }
         public RoomTriggerBus TriggerBus { get; private set; }
+        public AchievementEvaluator Achievements { get; private set; }
+        public SharedRoomSessionController SharedSession { get; private set; }
+        public bool UsingRealtimeTransport { get; private set; }
         public bool IsDevOverlayOpen { get; set; }
         public float DamageScale { get; set; } = 1.0f;
         public int CurrentRoomIndex { get; private set; }
@@ -123,6 +128,22 @@ namespace BallKick.Game
         private string _fortunePopupText = string.Empty;
         private float _fortunePopupTimer;
         private bool _isCriticalFailBanner;
+        private string _achievementToastText = string.Empty;
+        private float _achievementToastTimer;
+        private LoopbackSharedRoomHub _loopbackHub;
+        private ISharedRoomTransport _localTransport;
+        private sealed class PeerBotAgent
+        {
+            public SharedRoomSessionController Session;
+            public float Phase;
+            public float OrbitRadius;
+            public int NextDamageMs;
+            public int TotalDamage;
+            public string SkinId;
+        }
+        private readonly List<PeerBotAgent> _peerBots = new List<PeerBotAgent>();
+        private readonly Dictionary<string, GameObject> _remotePeerVisuals = new Dictionary<string, GameObject>(StringComparer.Ordinal);
+        private int _botCounter;
         private readonly HashSet<KeyCode> _guiHeldKeys = new HashSet<KeyCode>();
         private readonly HashSet<KeyCode> _guiPressedKeys = new HashSet<KeyCode>();
         private readonly Dictionary<KeyCode, float> _lastToggleUnscaledTime = new Dictionary<KeyCode, float>();
@@ -255,6 +276,20 @@ namespace BallKick.Game
             SharedStructure = new StructureHealthResolver(st.StructureMaxHp, st.SceneHpScalePct, st.WobbleThresholdPct);
             Presence = new RoomPresenceBridge(st.MaxVisibleBalls);
             Presence.JoinSharedRoom(WindowController.WindowId);
+            Achievements = new AchievementEvaluator();
+            _loopbackHub = new LoopbackSharedRoomHub();
+            if (SupabaseRealtimeRoomTransport.TryCreateFromEnv(out var rtTransport))
+            {
+                _localTransport = rtTransport;
+                UsingRealtimeTransport = true;
+            }
+            else
+            {
+                _localTransport = _loopbackHub.CreateClient();
+                UsingRealtimeTransport = false;
+            }
+            SharedSession = new SharedRoomSessionController("local_player", "You", Presence, _localTransport);
+            SharedSession.JoinRoom(WindowController.WindowId);
             TriggerBus = new RoomTriggerBus(Config);
             RegisterRoomTriggers();
             _followCam = new OverShoulderFollowCamera();
@@ -531,6 +566,15 @@ namespace BallKick.Game
 
         private void OnDestroy()
         {
+            if (SharedSession != null)
+            {
+                SharedSession.LeaveRoom(GetSessionNowMs());
+            }
+            if (_localTransport is IDisposable disp)
+            {
+                disp.Dispose();
+            }
+            ClearPeerBots();
             if (Config != null) Config.Changed -= OnConfigChanged;
             DisposeRoomMaterials();
             for (int i = 0; i < _runtimeMaterials.Count; i++)
@@ -593,6 +637,142 @@ namespace BallKick.Game
             _envDecals.Clear();
         }
 
+        private static int GetSessionNowMs() => Mathf.RoundToInt(Time.unscaledTime * 1000f);
+
+        private void RecordAchievementMetric(string metric, int value, bool isCumulativeDelta)
+        {
+            if (Achievements == null) return;
+            bool dirty = Config != null && Config.IsTuningDirty;
+            long utcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var unlocked = Achievements.RecordMetric(metric, value, isCumulativeDelta, dirty, utcMs, SharedSession != null ? SharedSession.LocalClientId : "local_player");
+            if (unlocked.Count > 0)
+            {
+                var latest = unlocked[unlocked.Count - 1];
+                _achievementToastText = $"ACHIEVEMENT: {latest.Name} (+{latest.Points} pts)";
+                _achievementToastTimer = 3.2f;
+                ShowToast(_achievementToastText);
+            }
+        }
+
+        public void SpawnPeerBot()
+        {
+            if (_loopbackHub == null || SharedSession == null) return;
+            _botCounter++;
+            string id = $"peer_bot_{_botCounter}";
+            string name = $"Bot #{_botCounter}";
+            string skin = (_botCounter % 2 == 0) ? "eight_ball" : "classic_soccer";
+            var session = new SharedRoomSessionController(id, name, new RoomPresenceBridge(24), _loopbackHub.CreateClient());
+            session.JoinRoom(WindowController != null ? WindowController.WindowId : "daily_event_shared");
+            var bot = new PeerBotAgent
+            {
+                Session = session,
+                Phase = _botCounter * 1.4f,
+                OrbitRadius = 2.1f + (_botCounter % 3) * 0.9f,
+                NextDamageMs = GetSessionNowMs() + 1800,
+                TotalDamage = 0,
+                SkinId = skin
+            };
+            _peerBots.Add(bot);
+            StepSinglePeerBot(bot, GetSessionNowMs(), 0f);
+            ShowToast($"{name} joined the shared room!");
+        }
+
+        public void ClearPeerBots()
+        {
+            int nowMs = GetSessionNowMs();
+            for (int i = 0; i < _peerBots.Count; i++)
+            {
+                _peerBots[i].Session?.LeaveRoom(nowMs);
+            }
+            _peerBots.Clear();
+            foreach (var kv in _remotePeerVisuals)
+            {
+                if (kv.Value != null) Destroy(kv.Value);
+            }
+            _remotePeerVisuals.Clear();
+        }
+
+        private void StepSinglePeerBot(PeerBotAgent bot, int nowMs, float dt)
+        {
+            bot.Phase += dt * 1.15f;
+            float px = Mathf.Cos(bot.Phase) * bot.OrbitRadius;
+            float pz = Mathf.Sin(bot.Phase) * (bot.OrbitRadius * 0.7f) + 1.5f;
+            float ballArc = Mathf.Abs(Mathf.Sin(bot.Phase * 2.3f)) * 1.6f + 0.25f;
+            SimVec3 pPos = new SimVec3(px, 0f, pz);
+            SimVec3 bPos = new SimVec3(px + Mathf.Sin(bot.Phase * 2.0f) * 1.2f, ballArc, pz + 1.1f);
+            bot.Session.PublishPresenceIfDue(nowMs, pPos, bPos, ballInFlight: ballArc > 0.4f, bot.TotalDamage, bot.SkinId, isTuningDirty: false, force: dt <= 0f);
+            if (dt > 0f && nowMs >= bot.NextDamageMs)
+            {
+                bot.NextDamageMs = nowMs + 2200;
+                int dmg = 35 + ((nowMs / 100) % 45);
+                bot.TotalDamage += dmg;
+                bot.Session.PublishSharedDamage(nowMs, dmg, bot.TotalDamage, bPos, bot.SkinId, isTuningDirty: false);
+            }
+        }
+
+        private void SyncRemotePeerVisuals()
+        {
+            if (SharedSession == null || _worldRoot == null) return;
+            var visible = SharedSession.GetVisibleRemotePeers();
+            var keepIds = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < visible.Count; i++)
+            {
+                var peer = visible[i];
+                keepIds.Add(peer.ClientId);
+                if (!_remotePeerVisuals.TryGetValue(peer.ClientId, out var root) || root == null)
+                {
+                    root = new GameObject($"RemotePeer_{peer.ClientId}");
+                    root.transform.SetParent(_worldRoot, false);
+                    var body = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+                    body.name = "Body";
+                    body.transform.SetParent(root.transform, false);
+                    body.transform.localScale = new Vector3(0.46f, 0.72f, 0.46f);
+                    body.transform.localPosition = new Vector3(0f, 0.72f, 0f);
+                    Destroy(body.GetComponent<Collider>());
+                    var bodyMat = MakeLitMat($"PeerBody_{peer.ClientId}", peer.IsLive ? Palette.HudSuccessGreen : Palette.ArcCancel, smoothness: 0.4f);
+                    body.GetComponent<Renderer>().sharedMaterial = bodyMat;
+
+                    var ball = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                    ball.name = "PeerBall";
+                    ball.transform.SetParent(root.transform, false);
+                    ball.transform.localScale = Vector3.one * 0.34f;
+                    Destroy(ball.GetComponent<Collider>());
+                    var ballMat = MakeLitMat($"PeerBall_{peer.ClientId}", peer.SkinId == "eight_ball" ? Palette.ShadowDeep : Palette.HudAccentGold, smoothness: 0.55f);
+                    ball.GetComponent<Renderer>().sharedMaterial = ballMat;
+
+                    _remotePeerVisuals[peer.ClientId] = root;
+                }
+                root.transform.localPosition = ToUnity(peer.PlayerPosition);
+                var ballChild = root.transform.Find("PeerBall");
+                if (ballChild != null)
+                {
+                    ballChild.localPosition = ToUnity(peer.BallPosition) - ToUnity(peer.PlayerPosition);
+                }
+                var bodyChild = root.transform.Find("Body");
+                if (bodyChild != null)
+                {
+                    var rend = bodyChild.GetComponent<Renderer>();
+                    if (rend != null && rend.sharedMaterial != null)
+                    {
+                        Color col = peer.IsLive ? Palette.HudSuccessGreen : Palette.ArcCancel;
+                        if (rend.sharedMaterial.HasProperty("_BaseColor")) rend.sharedMaterial.SetColor("_BaseColor", col);
+                        if (rend.sharedMaterial.HasProperty("_Color")) rend.sharedMaterial.SetColor("_Color", col);
+                    }
+                }
+            }
+            var toRemove = new List<string>();
+            foreach (var kv in _remotePeerVisuals)
+            {
+                if (!keepIds.Contains(kv.Key)) toRemove.Add(kv.Key);
+            }
+            for (int i = 0; i < toRemove.Count; i++)
+            {
+                string key = toRemove[i];
+                if (_remotePeerVisuals[key] != null) Destroy(_remotePeerVisuals[key]);
+                _remotePeerVisuals.Remove(key);
+            }
+        }
+
         private void ProcessSurfaceHits(List<SurfaceHitOutcome> hits)
         {
             if (hits == null || hits.Count == 0) return;
@@ -624,6 +804,7 @@ namespace BallKick.Game
 
                 if (hit.NewStage == SurfaceDamageStage.BreachHole)
                 {
+                    RecordAchievementMetric("wallsBreached", 1, isCumulativeDelta: true);
                     Color burstColor = hit.SourceTag == "explosive" ? Palette.ConeOrange : Palette.WallPlaster;
                     SpawnShatterBurst(ToUnity(hit.Position) + ToUnity(hit.Normal) * 0.12f, burstColor, 0, 10);
                     _shakeTrauma = ReduceMotion ? 0f : Mathf.Min(1f, _shakeTrauma + 0.45f);
@@ -1206,6 +1387,26 @@ namespace BallKick.Game
             if (_toastTimer > 0f) _toastTimer -= Time.unscaledDeltaTime;
             if (_smackBannerTimer > 0f) _smackBannerTimer -= Time.unscaledDeltaTime;
             if (_fortunePopupTimer > 0f) _fortunePopupTimer -= Time.unscaledDeltaTime;
+            if (_achievementToastTimer > 0f) _achievementToastTimer -= Time.unscaledDeltaTime;
+            int nowSessionMs = GetSessionNowMs();
+            for (int i = 0; i < _peerBots.Count; i++)
+            {
+                StepSinglePeerBot(_peerBots[i], nowSessionMs, Time.deltaTime);
+            }
+            if (SharedSession != null && Player != null)
+            {
+                bool dirty = Config != null && Config.IsTuningDirty;
+                SharedSession.PublishPresenceIfDue(
+                    nowSessionMs,
+                    Player.Position,
+                    World.Ball.Position,
+                    World.Ball.IsInFlight,
+                    Mathf.RoundToInt(Ledger != null ? Ledger.TotalDamageUsd : 0f),
+                    MagicEightBallEquipped ? "eight_ball" : "classic_soccer",
+                    dirty);
+                SharedSession.Tick(nowSessionMs, SharedStructure);
+                SyncRemotePeerVisuals();
+            }
             if (CurrentPlayMode == GamePlayMode.DailyEvent && CurrentScreen == AppScreen.Playing && WindowController != null)
             {
                 WindowController.AdvanceMs(Mathf.RoundToInt(Time.deltaTime * 1000f));
@@ -1283,6 +1484,7 @@ namespace BallKick.Game
                         {
                             string bType = ActiveModifierPreset == "armored" ? "heavy" : (ActiveModifierPreset == "explosive" ? "explosive" : "soccer");
                             bool knocked = Authority.TryHitKnees(bType, kickerPlayerId: "local_player");
+                            RecordAchievementMetric("kneeShots", 1, isCumulativeDelta: true);
                             ShowToast($"{Authority.Profile.DisplayName}: {Authority.LastPopup}");
                             if (knocked)
                             {
@@ -1601,6 +1803,7 @@ namespace BallKick.Game
                     {
                         int bonus = Config != null ? Config.PlayerMove.AirComboBonusMultiplierInt : 1;
                         World.ApplyAerialComboKick(cmd, bonusMultiplierInt: bonus);
+                        RecordAchievementMetric("aerialCombos", 1, isCumulativeDelta: true);
                         _avatarRig?.TriggerKickSwing(aerial: true);
                         ShowToast($"AIR COMBO! ({World.ComboMultiplier}x)");
                     }
@@ -1680,6 +1883,7 @@ namespace BallKick.Game
             }
             if (outcome.TierId > 0)
             {
+                RecordAchievementMetric("smackTierMax", outcome.TierId, isCumulativeDelta: false);
                 World.Hitstop.Trigger(0, outcome.HitstopTicks);
                 _activeSmackBanner = outcome.SmackWord;
                 _smackBannerScalePct = outcome.SmackScalePct;
@@ -1815,6 +2019,7 @@ namespace BallKick.Game
                                 _fortunePopupText = fort.TriangleText;
                                 _fortunePopupTimer = 1.6f;
                                 _isCriticalFailBanner = false;
+                                RecordAchievementMetric("eightBallFortunes", 1, isCumulativeDelta: false);
                                 SkinTelemetry?.Record(SkinTelemetryEventKind.FortuneRolled, EightBallConfig.SkinId, fort.MagnitudeInt);
                             }
                         }
@@ -1875,14 +2080,30 @@ namespace BallKick.Game
                         Authority?.AddHeat(28, ChaosEnabled);
                         if (SharedStructure != null && !SharedStructure.IsCollapsed)
                         {
-                            var receipt = SharedStructure.ApplyDamage("local_player", Mathf.Max(50, ev.CostDeltaCents / 100), isStarterBall: ActiveModifierPreset == "plain");
+                            int dmgInt = Mathf.Max(50, ev.CostDeltaCents / 100);
+                            var receipt = SharedStructure.ApplyDamage("local_player", dmgInt, isStarterBall: ActiveModifierPreset == "plain");
+                            SharedSession?.PublishSharedDamage(
+                                GetSessionNowMs(),
+                                dmgInt,
+                                Mathf.RoundToInt(Ledger != null ? Ledger.TotalDamageUsd : dmgInt),
+                                World.Ball.Position,
+                                MagicEightBallEquipped ? "eight_ball" : "classic_soccer",
+                                Config != null && Config.IsTuningDirty);
                             if (receipt.IsFinalStraw)
                             {
+                                RecordAchievementMetric("finalStrawCount", 1, isCumulativeDelta: true);
                                 ShowToast($"FINAL STRAW! ({receipt.BonusMultiplierAppliedInt}x bonus!)");
                             }
                         }
+                        RecordAchievementMetric("propsBroken", 1, isCumulativeDelta: true);
+                        RecordAchievementMetric("runDamageUsd", Mathf.RoundToInt(Ledger != null ? Ledger.TotalDamageUsd : 0f), isCumulativeDelta: false);
+                        RecordAchievementMetric("comboMultiplier", Mathf.RoundToInt(World != null ? World.ComboMultiplier : 1f), isCumulativeDelta: false);
                         break;
                     case SimEventType.RunWon:
+                        if (CurrentPlayMode == GamePlayMode.DailyEvent)
+                        {
+                            RecordAchievementMetric("dailyEventsCompleted", 1, isCumulativeDelta: true);
+                        }
                         Trial.CompleteCleared(World.RoundDurationSeconds - World.TimeRemainingSeconds, Ledger.TotalDamageUsd);
                         Progression.RecordRoomClear(Trial.Medal != ParMedal.None);
                         Trial.OpenSummary();
@@ -2420,7 +2641,7 @@ namespace BallKick.Game
             if (IsDevOverlayOpen && TriggerBus != null && WindowController != null && SharedStructure != null)
             {
                 float dw = 320f;
-                float dh = 290f;
+                float dh = 368f;
                 float dx = vw - dw - 16f;
                 float dy = 166f;
                 DrawRect(new Rect(dx - 2, dy - 2, dw + 4, dh + 4), Palette.HudAccentGold);
@@ -2439,8 +2660,33 @@ namespace BallKick.Game
                 if (GUI.Button(new Rect(dx + 162, dy + 162, 148, 24), "Force Chase", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.ForceChase);
                 if (GUI.Button(new Rect(dx + 10, dy + 190, 146, 24), "Force Knee Hit", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.ForceKneeStagger);
                 if (GUI.Button(new Rect(dx + 162, dy + 190, 148, 24), ChaosEnabled ? "Chaos: ON" : "Chaos: OFF", _buttonStyle)) TriggerBus.Fire(RoomTriggerCommand.ToggleChaosMode);
-                GUI.Label(new Rect(dx + 10, dy + 224, dw - 20, 18), $"Triggers fired: {TriggerBus.Log.Count} • Dirty: {(Config != null && Config.IsTuningDirty)}", _receiptStyle);
-                if (GUI.Button(new Rect(dx + 10, dy + 250, dw - 20, 26), "Close Overlay (` / F1)", _buttonStyle)) IsDevOverlayOpen = false;
+                if (GUI.Button(new Rect(dx + 10, dy + 218, 146, 24), "+ Spawn Peer Bot", _buttonStyle)) SpawnPeerBot();
+                if (GUI.Button(new Rect(dx + 162, dy + 218, 148, 24), "Clear Peers", _buttonStyle)) ClearPeerBots();
+                if (SharedSession != null && Presence != null)
+                {
+                    string modeLbl = UsingRealtimeTransport ? "REALTIME" : "LOOPBACK";
+                    GUI.Label(new Rect(dx + 10, dy + 248, dw - 20, 18), $"Peers: {SharedSession.RemotePeers.Count} ({Presence.LiveCount} live) [{modeLbl}]", _receiptStyle);
+                }
+                if (Achievements != null)
+                {
+                    GUI.Label(new Rect(dx + 10, dy + 268, dw - 20, 18), $"Achievements: {Achievements.UnlockedIds.Count}/{Achievements.Definitions.Count} ({Achievements.TotalPoints} pts • Q:{Achievements.PendingSyncCount})", _receiptStyle);
+                }
+                GUI.Label(new Rect(dx + 10, dy + 292, dw - 20, 18), $"Triggers fired: {TriggerBus.Log.Count} • Dirty: {(Config != null && Config.IsTuningDirty)}", _receiptStyle);
+                if (GUI.Button(new Rect(dx + 10, dy + 322, dw - 20, 26), "Close Overlay (` / F1)", _buttonStyle)) IsDevOverlayOpen = false;
+            }
+
+            // Achievement unlocked banner (server-verified @digitalcanopy/achievements catalog).
+            if (_achievementToastTimer > 0f && !string.IsNullOrEmpty(_achievementToastText))
+            {
+                float tw = 420f;
+                float tx = (vw - tw) * 0.5f;
+                float ty = 174f;
+                DrawRect(new Rect(tx - 2, ty - 2, tw + 4, 34), Palette.HudSuccessGreen);
+                DrawRect(new Rect(tx, ty, tw, 30), new Color(0.06f, 0.11f, 0.08f, 0.96f));
+                Color prevT = _headerStyle.normal.textColor;
+                _headerStyle.normal.textColor = Palette.HudSuccessGreen;
+                GUI.Label(new Rect(tx + 8, ty + 5, tw - 16, 20), _achievementToastText, _headerStyle);
+                _headerStyle.normal.textColor = prevT;
             }
 
             // High-contrast Authority Chase / Knee-Shot alert pill.
