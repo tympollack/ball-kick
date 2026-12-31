@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { validateDataDirectory, validateIntegerConfigObject, validateKickChargeSchema, validateSkinSchema } from '../validate-data.mjs';
+import { validateDataDirectory, validateIntegerConfigObject, validateKickChargeSchema, validateLandscapeSchema, validateSkinSchema } from '../validate-data.mjs';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const DATA_DIR = resolve(__dirname, '../../data');
@@ -47,4 +47,13 @@ test('validateSkinSchema rejects bad fortune weights and forbidden do-over keys'
   assert.ok(errors.some((e) => e.includes('allowDoOverBounce')));
   assert.ok(errors.some((e) => e.includes('clearSkillMultiplier')));
   assert.ok(errors.some((e) => e.includes('100')));
+});
+
+test('validateLandscapeSchema rejects minPlayers/maxPlayers splitting and unknown authorityProfileId', () => {
+  const errors = validateLandscapeSchema(
+    { stages: [{ stageId: 'tiny', minPlayers: 1, maxPlayers: 4, openWindowSeconds: 60, maxVisibleBalls: 12, structureMaxHp: 500, sceneHpScalePct: 100, authorityProfileId: 'unknown_npc' }] },
+    new Set(['mom_den']),
+  );
+  assert.ok(errors.some((e) => e.includes('minPlayers')));
+  assert.ok(errors.some((e) => e.includes('unknown_npc')));
 });
