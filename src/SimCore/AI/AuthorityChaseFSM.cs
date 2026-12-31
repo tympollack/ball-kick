@@ -23,6 +23,7 @@ namespace BallKick.SimCore.AI
         public int TicketsIssued { get; private set; }
         public int BailoutsEarned { get; private set; }
         public string ActiveWindowId { get; set; } = "default_window";
+        private float _coverHeatDecayAccum;
 
         public ShinGuardTracker ShinGuards { get; } = new ShinGuardTracker();
         public AuthorityTelemetryRingBuffer Telemetry { get; } = new AuthorityTelemetryRingBuffer();
@@ -46,6 +47,7 @@ namespace BallKick.SimCore.AI
             SkillCheckWindowOpen = false;
             SkillCheckRemainingMs = 0;
             IsHiddenBehindCover = false;
+            _coverHeatDecayAccum = 0f;
             LastPopup = string.Empty;
         }
 
@@ -83,19 +85,30 @@ namespace BallKick.SimCore.AI
                 return;
             }
 
-            // Cover cool-off drains heat cleanly and breaks chase.
+            // Cover cool-off drains heat cleanly and breaks chase (frame-rate independent accumulator).
             if (IsHiddenBehindCover && HeatPct > 0)
             {
-                HeatPct = System.Math.Max(0, HeatPct - (int)System.Math.Round(clampedDt * 32f));
+                _coverHeatDecayAccum += clampedDt * 32f;
+                int drop = (int)_coverHeatDecayAccum;
+                if (drop > 0)
+                {
+                    _coverHeatDecayAccum -= drop;
+                    HeatPct = System.Math.Max(0, HeatPct - drop);
+                }
                 if (HeatPct == 0 && (State == AuthorityState.Warn || State == AuthorityState.Chase))
                 {
                     State = AuthorityState.Patrol;
                     SkillCheckWindowOpen = false;
                     SkillCheckRemainingMs = 0;
+                    _coverHeatDecayAccum = 0f;
                     LastPopup = "LOST 'EM!";
                     Telemetry.Record(AuthorityEventKind.CoverEscaped, Profile.AuthorityId, 0);
                     return;
                 }
+            }
+            else
+            {
+                _coverHeatDecayAccum = 0f;
             }
 
             switch (State)

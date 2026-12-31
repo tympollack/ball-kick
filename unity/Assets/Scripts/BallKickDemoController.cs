@@ -76,6 +76,8 @@ namespace BallKick.Game
         public bool UsingRealtimeTransport { get; private set; }
         public bool IsDevOverlayOpen { get; set; }
         private bool _showHighlightsPanel;
+        private int _runDailyBucketKey;
+        private bool _runWasEverTuningDirty;
         public float DamageScale { get; set; } = 1.0f;
         public int CurrentRoomIndex { get; private set; }
         public bool ReduceMotion { get; set; }
@@ -463,6 +465,8 @@ namespace BallKick.Game
             if (mode == GamePlayMode.DailyEvent)
             {
                 ActiveDailyBucketKey = DailyEventSelector.ComputeBucketKey(DateTime.UtcNow, Config != null ? Config.DailyEventRules.ResetUtcHour : 0);
+                DailyHighlights?.CheckRollover(DateTime.UtcNow);
+                _runDailyBucketKey = ActiveDailyBucketKey;
                 int dailyRoom = DailyEventSelector.SelectStageIndex(ActiveDailyBucketKey, _rooms.Count);
                 int chosenRoom = roomIndex >= 0 ? roomIndex : dailyRoom;
                 LoadRoom(chosenRoom, TrialMode.ClearAllTargets);
@@ -473,6 +477,7 @@ namespace BallKick.Game
             }
             else if (mode == GamePlayMode.OpenPlay)
             {
+                _runDailyBucketKey = ActiveDailyBucketKey;
                 int chosenRoom = roomIndex >= 0 ? roomIndex : CurrentRoomIndex;
                 LoadRoom(chosenRoom, TrialMode.ClearAllTargets);
                 World.IsEndlessMode = true;
@@ -480,11 +485,13 @@ namespace BallKick.Game
             }
             else
             {
+                _runDailyBucketKey = ActiveDailyBucketKey;
                 int chosenRoom = roomIndex >= 0 ? roomIndex : CurrentRoomIndex;
                 LoadRoom(chosenRoom, _selectedMode);
                 World.IsEndlessMode = false;
                 ShowToast($"Time Trial — {CurrentRoom.DisplayName}");
             }
+            _runWasEverTuningDirty = Config != null && Config.IsTuningDirty;
             CurrentScreen = AppScreen.Playing;
             ClearGuiKeyboardFocusAndState();
         }
@@ -658,6 +665,7 @@ namespace BallKick.Game
         private void OnConfigChanged()
         {
             if (Config == null) return;
+            if (Config.IsTuningDirty) _runWasEverTuningDirty = true;
             _dragAim?.UpdateConfig(Config.DragAim);
             Player?.UpdateConfig(Config.PlayerMove);
             if (World != null && Config.IsTuningDirty)
@@ -1638,6 +1646,25 @@ namespace BallKick.Game
                     MagicEightBallEquipped ? "eight_ball" : "classic_soccer",
                     dirty);
                 SharedSession.Tick(nowSessionMs, SharedStructure);
+                if (CurrentPlayMode == GamePlayMode.DailyEvent && DailyHighlights != null)
+                {
+                    var stageId = WindowController != null ? WindowController.CurrentStage.StageId : "den";
+                    foreach (var peer in SharedSession.RemotePeers)
+                    {
+                        if (peer.RecentDamageInt > 0)
+                        {
+                            DailyHighlights.UpsertPeerBest(new DailyHighlightEntry(
+                                peer.ClientId,
+                                peer.DisplayName,
+                                stageId,
+                                peer.RecentDamageInt,
+                                0,
+                                1,
+                                false,
+                                DailyHighlights.ActiveBucketKey), isTuningDirty: false);
+                        }
+                    }
+                }
                 SyncRemotePeerVisuals();
             }
             if (CurrentPlayMode == GamePlayMode.DailyEvent && CurrentScreen == AppScreen.Playing && WindowController != null)
@@ -1709,6 +1736,7 @@ namespace BallKick.Game
             {
                 if (CurrentScreen == AppScreen.Playing)
                 {
+                    if (Config != null && Config.IsTuningDirty) _runWasEverTuningDirty = true;
                     if (DailyHighlights != null && DailyHighlights.CheckRollover(DateTime.UtcNow))
                     {
                         ActiveDailyBucketKey = DailyHighlights.ActiveBucketKey;
@@ -2443,7 +2471,12 @@ namespace BallKick.Game
                     case SimEventType.RunWon:
                         if (CurrentPlayMode == GamePlayMode.DailyEvent)
                         {
-                            RecordAchievementMetric("dailyEventsCompleted", 1, isCumulativeDelta: true);
+                            DailyHighlights?.CheckRollover(DateTime.UtcNow);
+                            bool runDirty = _runWasEverTuningDirty || (Config != null && Config.IsTuningDirty);
+                            if (!runDirty && _runDailyBucketKey == ActiveDailyBucketKey)
+                            {
+                                RecordAchievementMetric("dailyEventsCompleted", 1, isCumulativeDelta: true);
+                            }
                             DailyHighlights?.RecordRun(new DailyHighlightEntry(
                                 SharedSession != null ? SharedSession.LocalClientId : "local_player",
                                 SharedSession != null ? SharedSession.DisplayName : "You",
@@ -2452,7 +2485,7 @@ namespace BallKick.Game
                                 Ledger != null ? Ledger.LineItems.Count : 0,
                                 Mathf.RoundToInt(World != null ? World.ComboMultiplier : 1f),
                                 SharedStructure != null && SharedStructure.IsCollapsed,
-                                ActiveDailyBucketKey), Config != null && Config.IsTuningDirty);
+                                _runDailyBucketKey), runDirty);
                         }
                         Trial.CompleteCleared(World.RoundDurationSeconds - World.TimeRemainingSeconds, Ledger.TotalDamageUsd);
                         Progression.RecordRoomClear(Trial.Medal != ParMedal.None);
@@ -2462,6 +2495,8 @@ namespace BallKick.Game
                     case SimEventType.RunLost:
                         if (CurrentPlayMode == GamePlayMode.DailyEvent)
                         {
+                            DailyHighlights?.CheckRollover(DateTime.UtcNow);
+                            bool runDirty = _runWasEverTuningDirty || (Config != null && Config.IsTuningDirty);
                             DailyHighlights?.RecordRun(new DailyHighlightEntry(
                                 SharedSession != null ? SharedSession.LocalClientId : "local_player",
                                 SharedSession != null ? SharedSession.DisplayName : "You",
@@ -2470,7 +2505,7 @@ namespace BallKick.Game
                                 Ledger != null ? Ledger.LineItems.Count : 0,
                                 Mathf.RoundToInt(World != null ? World.ComboMultiplier : 1f),
                                 SharedStructure != null && SharedStructure.IsCollapsed,
-                                ActiveDailyBucketKey), Config != null && Config.IsTuningDirty);
+                                _runDailyBucketKey), runDirty);
                         }
                         Trial.CompleteFailed(Ledger.TotalDamageUsd);
                         Trial.OpenSummary();
@@ -2671,6 +2706,12 @@ namespace BallKick.Game
         {
             EndActionComboSlowMo();
             TierGags?.Reset();
+            if (DailyHighlights != null && DailyHighlights.CheckRollover(DateTime.UtcNow))
+            {
+                ActiveDailyBucketKey = DailyHighlights.ActiveBucketKey;
+            }
+            _runWasEverTuningDirty = Config != null && Config.IsTuningDirty;
+            _runDailyBucketKey = ActiveDailyBucketKey;
             World.Reset();
             Player?.Reset(CurrentRoom.TeePosition, SimVec3.Forward);
             _currentAimDirXZ = Vector3.forward;

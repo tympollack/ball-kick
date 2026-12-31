@@ -79,5 +79,36 @@ namespace BallKick.SimCore.Tests
             Assert.True(impound.ShouldRecallBall);
             Assert.True(gags.BlocksKicking);
         }
+
+        [Fact]
+        public void CoverCoolOff_DecaysEquallyAt60And120Fps()
+        {
+            var profile = AuthorityProfile.ForRoomTheme("living_room");
+            var fsm60 = new AuthorityChaseFSM(profile, SimVec3.Zero);
+            var fsm120 = new AuthorityChaseFSM(profile, SimVec3.Zero);
+            fsm60.AddHeat(80, chaosEnabled: true);
+            fsm120.AddHeat(80, chaosEnabled: true);
+            fsm60.IsHiddenBehindCover = true;
+            fsm120.IsHiddenBehindCover = true;
+
+            for (int i = 0; i < 120; i++) fsm60.Step(1f / 60f, new SimVec3(2f, 0f, 0f), chaosEnabled: true);
+            for (int i = 0; i < 240; i++) fsm120.Step(1f / 120f, new SimVec3(2f, 0f, 0f), chaosEnabled: true);
+
+            // Both decayed for 2 full seconds (~64 heat drained from 80 -> ~16).
+            Assert.InRange(fsm60.HeatPct, 14, 18);
+            Assert.InRange(fsm120.HeatPct, 14, 18);
+        }
+
+        [Fact]
+        public void DailyHighlights_UpsertsSharedPeerScoresWithoutDuplicates()
+        {
+            var svc = new DailyEventHighlightsService(20261231, 0, 1200);
+            Assert.True(svc.UpsertPeerBest(new DailyHighlightEntry("peer_1", "Bot #1", "den", 400, 1, 1, false, 20261231), isTuningDirty: false));
+            Assert.False(svc.UpsertPeerBest(new DailyHighlightEntry("peer_1", "Bot #1", "den", 250, 1, 1, false, 20261231), isTuningDirty: false));
+            Assert.True(svc.UpsertPeerBest(new DailyHighlightEntry("peer_1", "Bot #1", "den", 950, 3, 2, false, 20261231), isTuningDirty: false));
+            Assert.False(svc.UpsertPeerBest(new DailyHighlightEntry("peer_2", "DirtyBot", "den", 5000, 9, 5, false, 20261231), isTuningDirty: true));
+            Assert.Single(svc.GetHighlights());
+            Assert.Equal(950, svc.GetHighlights()[0].DamageUsd);
+        }
     }
 }

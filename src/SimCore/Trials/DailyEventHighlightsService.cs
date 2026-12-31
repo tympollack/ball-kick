@@ -85,6 +85,37 @@ namespace BallKick.SimCore.Trials
             }
 
             _entries.Add(entry);
+            SortAndTrim();
+            return true;
+        }
+
+        /// <summary>
+        /// Upserts a live remote peer's best clean Daily Event score for the
+        /// current bucket so shared room highlights include other active players.
+        /// </summary>
+        public bool UpsertPeerBest(DailyHighlightEntry entry, bool isTuningDirty)
+        {
+            if (entry == null || isTuningDirty || entry.DailyBucketKey != ActiveBucketKey || entry.DamageUsd <= 0)
+            {
+                return false;
+            }
+
+            int idx = _entries.FindIndex(e => string.Equals(e.PlayerId, entry.PlayerId, StringComparison.Ordinal));
+            if (idx >= 0)
+            {
+                if (entry.DamageUsd <= _entries[idx].DamageUsd) return false;
+                _entries[idx] = entry;
+            }
+            else
+            {
+                _entries.Add(entry);
+            }
+            SortAndTrim();
+            return true;
+        }
+
+        private void SortAndTrim()
+        {
             _entries.Sort((a, b) =>
             {
                 int cmp = b.DamageUsd.CompareTo(a.DamageUsd);
@@ -95,7 +126,6 @@ namespace BallKick.SimCore.Trials
             {
                 _entries.RemoveRange(MaxEntries, _entries.Count - MaxEntries);
             }
-            return true;
         }
 
         public IReadOnlyList<DailyHighlightEntry> GetHighlights() => _entries.ToArray();
