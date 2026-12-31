@@ -162,4 +162,37 @@ public sealed class KickChargeSkillCheckTests
         w.StepTicks(2);
         Assert.True(w.Ball.Position.Z > frozenPos.Z);
     }
+
+    [Fact]
+    public void ActionComboChainAdvancesOnSweetSpotsAndEndsOnCompleteOrMiss()
+    {
+        var sm = new LiveBallSkillCheckStateMachine(SkillCheckConfig.Default);
+        Assert.True(sm.Begin(LiveBallTriggerReason.Airborne, chaosEnabled: true));
+
+        for (int expectedTier = 1; expectedTier <= 4; expectedTier++)
+        {
+            var tier = sm.CurrentTier;
+            Assert.Equal(expectedTier, tier.TierId);
+            int targetMs = (tier.RingCycleMs * (tier.SweetSpotStartPct + tier.SweetSpotEndPct)) / 200;
+            sm.AdvanceChainMs(targetMs, out bool missedCycle);
+            Assert.False(missedCycle);
+            bool hit = sm.TryAdvanceChainStep(chaosEnabled: true, out var outcome, out bool completed);
+            Assert.True(hit);
+            Assert.True(outcome.WasSweetSpotHit);
+            Assert.Equal(expectedTier, outcome.TierId);
+            Assert.Equal(expectedTier == 4, completed);
+            Assert.Equal(expectedTier < 4, sm.IsActive);
+        }
+
+        Assert.True(sm.Begin(LiveBallTriggerReason.Airborne, chaosEnabled: true));
+        sm.AdvanceChainMs(sm.CurrentTier.RingCycleMs + 10, out bool expired);
+        Assert.True(expired);
+
+        Assert.True(sm.Begin(LiveBallTriggerReason.Airborne, chaosEnabled: true));
+        sm.AdvanceChainMs(10, out _);
+        bool missHit = sm.TryAdvanceChainStep(chaosEnabled: true, out _, out bool missCompleted);
+        Assert.False(missHit);
+        Assert.False(missCompleted);
+        Assert.False(sm.IsActive);
+    }
 }

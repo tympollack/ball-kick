@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { validateDataDirectory, validateIntegerConfigObject, validateKickChargeSchema, validateLandscapeSchema, validateSkinSchema } from '../validate-data.mjs';
+import { validateAchievementsSchema, validateDataDirectory, validateIntegerConfigObject, validateKickChargeSchema, validateLandscapeSchema, validateSkinSchema } from '../validate-data.mjs';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const DATA_DIR = resolve(__dirname, '../../data');
@@ -56,4 +56,18 @@ test('validateLandscapeSchema rejects minPlayers/maxPlayers splitting and unknow
   );
   assert.ok(errors.some((e) => e.includes('minPlayers')));
   assert.ok(errors.some((e) => e.includes('unknown_npc')));
+});
+
+test('validateAchievementsSchema rejects malformed ids, duplicates, and negative points', () => {
+  const errors = validateAchievementsSchema({
+    appId: 'ballkick',
+    achievements: [
+      { id: 'bad_id', points: -5, category: 'unknown', rarity: 'mythic', criteria: { type: 'threshold', operator: 'gte', targetValue: 1 } },
+      { id: 'ballkick:ok_one', points: 50, category: 'milestone', rarity: 'common', criteria: { type: 'cumulative', operator: 'gte', targetValue: 1 } },
+      { id: 'ballkick:ok_one', points: 50, category: 'milestone', rarity: 'common', criteria: { type: 'cumulative', operator: 'gte', targetValue: 1 } },
+    ],
+  });
+  assert.ok(errors.some((e) => e.includes('invalid achievement id')));
+  assert.ok(errors.some((e) => e.includes('points')));
+  assert.ok(errors.some((e) => e.includes('duplicate')));
 });

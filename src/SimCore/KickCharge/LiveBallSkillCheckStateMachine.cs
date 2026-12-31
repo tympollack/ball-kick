@@ -113,6 +113,92 @@ namespace BallKick.SimCore.KickCharge
             if (RingProgressPct > 100) RingProgressPct = 100;
         }
 
+        /// <summary>
+        /// Advances the timing ring for a chained action-combo skill check.
+        /// Unlike free-ramp AdvanceMs, letting the ring run past 100% reports
+        /// missedCycle = true so the combo slo-mo ends cleanly on a miss.
+        /// </summary>
+        public void AdvanceChainMs(int deltaMs, out bool missedCycle)
+        {
+            missedCycle = false;
+            if (!IsActive || deltaMs <= 0 || Config.Tiers.Count == 0) return;
+
+            var tier = Config.Tiers[ActiveTierIndex];
+            CycleElapsedMs += deltaMs;
+            if (CycleElapsedMs >= tier.RingCycleMs)
+            {
+                RingProgressPct = 100;
+                missedCycle = true;
+                return;
+            }
+
+            RingProgressPct = (CycleElapsedMs * 100) / tier.RingCycleMs;
+            if (RingProgressPct > 100) RingProgressPct = 100;
+        }
+
+        /// <summary>
+        /// Evaluates a single step inside a successive action-combo skill-check chain.
+        /// Returns true if the player hit the sweet spot (advancing to the next tier
+        /// or completing the chain at peak tier), or false on a miss (ending the chain).
+        /// </summary>
+        public bool TryAdvanceChainStep(
+            bool chaosEnabled,
+            out KickReleaseOutcome stepOutcome,
+            out bool chainCompleted,
+            bool criticalFailQuirk = false)
+        {
+            chainCompleted = false;
+            if (!IsActive || Config.Tiers.Count == 0)
+            {
+                stepOutcome = Release(chaosEnabled, criticalFailQuirk);
+                return false;
+            }
+
+            if (!IsInSweetSpot())
+            {
+                stepOutcome = Release(chaosEnabled, criticalFailQuirk);
+                return false;
+            }
+
+            var tier = Config.Tiers[ActiveTierIndex];
+            var reason = TriggerReason;
+            int dmgMult = criticalFailQuirk ? 1 : tier.DamageMultiplierInt;
+            int heat = (!chaosEnabled && Config.SuppressHeatInCalmMode) || criticalFailQuirk ? 0 : tier.HeatSpikeInt;
+            int hitstop = tier.HitstopTicks <= Config.MaxHitstopTicks ? tier.HitstopTicks : Config.MaxHitstopTicks;
+            var payload = (!chaosEnabled && Config.SuppressChaosPayloadInCalmMode) || criticalFailQuirk ? ReleasePayloadKind.None : tier.ReleasePayload;
+            int powerPct = 70 + (tier.TierId * 8);
+            if (powerPct > 110) powerPct = 110;
+
+            stepOutcome = new KickReleaseOutcome(
+                KickContext.LiveBallSkillCheck,
+                powerPct: powerPct,
+                tierId: tier.TierId,
+                smackWord: tier.SmackWord,
+                smackScalePct: tier.SmackScalePct,
+                damageMultiplierInt: dmgMult,
+                hitstopTicks: hitstop,
+                heatSpikeInt: heat,
+                releasePayload: payload,
+                wasSweetSpotHit: true,
+                wasSteppedDown: false,
+                triggerReason: reason);
+
+            if (ActiveTierIndex < Config.Tiers.Count - 1)
+            {
+                ActiveTierIndex += 1;
+                CycleElapsedMs = 0;
+                PeakHoldElapsedMs = 0;
+                RingProgressPct = 0;
+                WobbleOffsetPct = 0;
+                chainCompleted = false;
+                return true;
+            }
+
+            Reset();
+            chainCompleted = true;
+            return true;
+        }
+
         public bool IsInSweetSpot()
         {
             if (!IsActive || Config.Tiers.Count == 0) return false;

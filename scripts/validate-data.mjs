@@ -119,6 +119,39 @@ export function validateSkinSchema(cfg, fileName = 'skin_magic_eight_ball.json')
   return errors;
 }
 
+const ALLOWED_ACH_CATEGORIES = new Set(['speed', 'mastery', 'survival', 'secret', 'civic', 'exploration', 'community', 'milestone']);
+const ALLOWED_ACH_RARITIES = new Set(['common', 'uncommon', 'rare', 'epic', 'legendary']);
+const ALLOWED_ACH_OPS = new Set(['eq', 'gte', 'lte']);
+const ACH_ID_PATTERN = /^ballkick:[a-z0-9_]+$/;
+
+export function validateAchievementsSchema(cfg, fileName = 'achievements.json') {
+  const errors = [];
+  if (!cfg || typeof cfg !== 'object') return [`${fileName}: root must be an object`];
+  if (cfg.appId !== 'ballkick') errors.push(`${fileName}: appId must be "ballkick"`);
+  if (!Array.isArray(cfg.achievements) || cfg.achievements.length === 0) {
+    errors.push(`${fileName}: achievements must be a non-empty array`);
+    return errors;
+  }
+  const seen = new Set();
+  for (const a of cfg.achievements) {
+    if (!ACH_ID_PATTERN.test(a.id ?? '')) errors.push(`${fileName}: invalid achievement id "${a.id}"`);
+    if (seen.has(a.id)) errors.push(`${fileName}: duplicate achievement id "${a.id}"`);
+    seen.add(a.id);
+    if (!Number.isInteger(a.points) || a.points < 0) errors.push(`${fileName}: ${a.id} points must be a non-negative integer`);
+    if (!ALLOWED_ACH_CATEGORIES.has(a.category)) errors.push(`${fileName}: ${a.id} unknown category "${a.category}"`);
+    if (!ALLOWED_ACH_RARITIES.has(a.rarity)) errors.push(`${fileName}: ${a.id} unknown rarity "${a.rarity}"`);
+    if (!a.criteria || !['threshold', 'cumulative'].includes(a.criteria.type)) {
+      errors.push(`${fileName}: ${a.id} criteria.type must be threshold or cumulative`);
+    } else {
+      if (!ALLOWED_ACH_OPS.has(a.criteria.operator)) errors.push(`${fileName}: ${a.id} invalid criteria.operator "${a.criteria.operator}"`);
+      if (!Number.isInteger(a.criteria.targetValue) || a.criteria.targetValue < 0) {
+        errors.push(`${fileName}: ${a.id} criteria.targetValue must be a non-negative integer`);
+      }
+    }
+  }
+  return errors;
+}
+
 export function validateIntegerConfigObject(data, fileName) {
   const violations = [];
   collectFloatViolations(data, fileName, violations);
@@ -183,6 +216,19 @@ export function validateDataDirectory(dataDir) {
     errors.push(...validateLandscapeSchema(landParsed, validAuthIds, 'landscape_tiers.json'));
   } catch (err) {
     errors.push(`landscape_tiers.json: ${err.message}`);
+  }
+
+  // Validate achievements.json aligned with @digitalcanopy/achievements.
+  try {
+    const achPath = resolve(dataDir, 'achievements.json');
+    const achRaw = readFileSync(achPath, 'utf8');
+    const achDecimal = achRaw.match(/(?<!["\w])(-?\d+\.\d+)(?!["\w])/);
+    if (achDecimal) errors.push(`achievements.json: raw decimal literal detected (${achDecimal[1]})`);
+    const achParsed = JSON.parse(achRaw);
+    errors.push(...validateIntegerConfigObject(achParsed, 'achievements.json'));
+    errors.push(...validateAchievementsSchema(achParsed, 'achievements.json'));
+  } catch (err) {
+    errors.push(`achievements.json: ${err.message}`);
   }
 
   return errors;

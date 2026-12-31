@@ -18,9 +18,17 @@ namespace BallKick.Game.Client.AI
         private Transform _starsPivot;
         private GameObject _warnBadge;
         private GameObject _chaseRing;
+        private GameObject _targetHitboxRoot;
+        private GameObject _kneeTargetL;
+        private GameObject _kneeTargetR;
         private Material _chaseRingMat;
+        private Material _targetFrameMat;
+        private Material _kneeTargetMat;
         private readonly List<Material> _ownedMats = new List<Material>();
         private float _runPhase;
+
+        public bool IsTargetBoxVisible => _targetHitboxRoot != null && _targetHitboxRoot.activeSelf;
+        public Vector3 KneeWorldPosition => transform.position + new Vector3(0f, 0.42f, 0f);
 
         public void Initialize(Shader litShader)
         {
@@ -89,6 +97,68 @@ namespace BallKick.Game.Client.AI
                 star.GetComponent<Renderer>().sharedMaterial = starMat;
             }
             _starsPivot.gameObject.SetActive(false);
+
+            BuildTargetHitbox(litShader);
+        }
+
+        private void BuildTargetHitbox(Shader litShader)
+        {
+            _targetFrameMat = CreateMat("AuthTargetFrame", new Color(Palette.HudDangerRed.r, Palette.HudDangerRed.g, Palette.HudDangerRed.b, 0.24f), litShader, transparent: true);
+            _kneeTargetMat = CreateMat("AuthKneeTarget", new Color(Palette.HudAccentGold.r, Palette.HudAccentGold.g, Palette.HudAccentGold.b, 0.85f), litShader, transparent: true);
+
+            _targetHitboxRoot = new GameObject("VulnerableTargetHitbox");
+            _targetHitboxRoot.transform.SetParent(transform, false);
+
+            // Outer translucent frame matching exact knee-shot hit zone (0.85 m radius, y <= 1.35 m).
+            float hw = 0.56f;
+            float topY = 1.35f;
+            float botY = 0.06f;
+            float midY = (topY + botY) * 0.5f;
+            float h = topY - botY;
+            float t = 0.045f;
+            BuildTargetBar("TopL", new Vector3(0f, topY, 0.28f), new Vector3(hw * 2f, t, t), _targetFrameMat);
+            BuildTargetBar("BotL", new Vector3(0f, botY, 0.28f), new Vector3(hw * 2f, t, t), _targetFrameMat);
+            BuildTargetBar("LeftRail", new Vector3(-hw, midY, 0.28f), new Vector3(t, h, t), _targetFrameMat);
+            BuildTargetBar("RightRail", new Vector3(hw, midY, 0.28f), new Vector3(t, h, t), _targetFrameMat);
+            BuildTargetBar("ZoneFill", new Vector3(0f, midY, 0.28f), new Vector3(hw * 2f, h, 0.02f), _targetFrameMat);
+
+            // Bright pulsing bullseye blocks directly over Left & Right Knees!
+            _kneeTargetL = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            _kneeTargetL.name = "KneeTargetL";
+            _kneeTargetL.transform.SetParent(_targetHitboxRoot.transform, false);
+            _kneeTargetL.transform.localPosition = new Vector3(-0.18f, 0.38f, 0.30f);
+            _kneeTargetL.transform.localScale = new Vector3(0.24f, 0.24f, 0.12f);
+            _kneeTargetL.transform.localRotation = Quaternion.Euler(0f, 0f, 45f);
+            StripCollider(_kneeTargetL);
+            var klr = _kneeTargetL.GetComponent<Renderer>();
+            klr.sharedMaterial = _kneeTargetMat;
+            klr.shadowCastingMode = ShadowCastingMode.Off;
+
+            _kneeTargetR = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            _kneeTargetR.name = "KneeTargetR";
+            _kneeTargetR.transform.SetParent(_targetHitboxRoot.transform, false);
+            _kneeTargetR.transform.localPosition = new Vector3(0.18f, 0.38f, 0.30f);
+            _kneeTargetR.transform.localScale = new Vector3(0.24f, 0.24f, 0.12f);
+            _kneeTargetR.transform.localRotation = Quaternion.Euler(0f, 0f, 45f);
+            StripCollider(_kneeTargetR);
+            var krr = _kneeTargetR.GetComponent<Renderer>();
+            krr.sharedMaterial = _kneeTargetMat;
+            krr.shadowCastingMode = ShadowCastingMode.Off;
+
+            _targetHitboxRoot.SetActive(false);
+        }
+
+        private void BuildTargetBar(string name, Vector3 pos, Vector3 scale, Material mat)
+        {
+            var bar = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            bar.name = name;
+            bar.transform.SetParent(_targetHitboxRoot.transform, false);
+            bar.transform.localPosition = pos;
+            bar.transform.localScale = scale;
+            StripCollider(bar);
+            var r = bar.GetComponent<Renderer>();
+            r.sharedMaterial = mat;
+            r.shadowCastingMode = ShadowCastingMode.Off;
         }
 
         private Transform BuildShinGuard(string name, Vector3 pos, Material cardboard, Material tape)
@@ -141,6 +211,31 @@ namespace BallKick.Game.Client.AI
             }
 
             _chaseRing.SetActive(showWarn || showChase);
+            if (_targetHitboxRoot != null)
+            {
+                _targetHitboxRoot.SetActive(showWarn || showChase);
+                if (_targetHitboxRoot.activeSelf)
+                {
+                    float pulse = reduceMotion ? 1.0f : (0.90f + Mathf.Abs(Mathf.Sin(Time.unscaledTime * 7.5f)) * 0.26f);
+                    float boxScale = 0.24f * pulse;
+                    if (_kneeTargetL != null) _kneeTargetL.transform.localScale = new Vector3(boxScale, boxScale, 0.12f);
+                    if (_kneeTargetR != null) _kneeTargetR.transform.localScale = new Vector3(boxScale, boxScale, 0.12f);
+                    Color fc = showChase
+                        ? new Color(Palette.HudDangerRed.r, Palette.HudDangerRed.g, Palette.HudDangerRed.b, 0.22f + (reduceMotion ? 0f : Mathf.Abs(Mathf.Sin(Time.unscaledTime * 6f)) * 0.14f))
+                        : new Color(Palette.HudAccentGold.r, Palette.HudAccentGold.g, Palette.HudAccentGold.b, 0.20f);
+                    if (_targetFrameMat != null)
+                    {
+                        if (_targetFrameMat.HasProperty("_BaseColor")) _targetFrameMat.SetColor("_BaseColor", fc);
+                        if (_targetFrameMat.HasProperty("_Color")) _targetFrameMat.SetColor("_Color", fc);
+                    }
+                    Color kc = new Color(Palette.HudAccentGold.r, Palette.HudAccentGold.g, Palette.HudAccentGold.b, 0.72f + (reduceMotion ? 0f : Mathf.Abs(Mathf.Sin(Time.unscaledTime * 10f)) * 0.28f));
+                    if (_kneeTargetMat != null)
+                    {
+                        if (_kneeTargetMat.HasProperty("_BaseColor")) _kneeTargetMat.SetColor("_BaseColor", kc);
+                        if (_kneeTargetMat.HasProperty("_Color")) _kneeTargetMat.SetColor("_Color", kc);
+                    }
+                }
+            }
             if (_chaseRing.activeSelf)
             {
                 float d = fsm.Profile.SkillCheckRangeM * 2f;
