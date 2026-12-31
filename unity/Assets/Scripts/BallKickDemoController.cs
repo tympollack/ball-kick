@@ -123,6 +123,12 @@ namespace BallKick.Game
         private string _fortunePopupText = string.Empty;
         private float _fortunePopupTimer;
         private bool _isCriticalFailBanner;
+        private readonly HashSet<KeyCode> _guiHeldKeys = new HashSet<KeyCode>();
+        private readonly HashSet<KeyCode> _guiPressedKeys = new HashSet<KeyCode>();
+        private readonly Dictionary<KeyCode, float> _lastToggleUnscaledTime = new Dictionary<KeyCode, float>();
+        private bool _guiJumpQueued;
+        private bool _guiKickDownQueued;
+        private bool _guiKickUpQueued;
         private float _lastUiScale = 1f;
 
         private Material _arcDotActiveMat;
@@ -310,6 +316,74 @@ namespace BallKick.Game
                 ShowToast($"Time Trial — {CurrentRoom.DisplayName}");
             }
             CurrentScreen = AppScreen.Playing;
+            ClearGuiKeyboardFocusAndState();
+        }
+
+        private void ClearGuiKeyboardFocusAndState()
+        {
+            GUIUtility.keyboardControl = 0;
+            _guiHeldKeys.Clear();
+            _guiPressedKeys.Clear();
+            _guiJumpQueued = false;
+            _guiKickDownQueued = false;
+            _guiKickUpQueued = false;
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            if (!hasFocus)
+            {
+                _guiHeldKeys.Clear();
+                _guiPressedKeys.Clear();
+                _guiJumpQueued = false;
+                _guiKickDownQueued = false;
+                _guiKickUpQueued = false;
+            }
+        }
+
+        private bool TryAllowToggle(KeyCode code)
+        {
+            float now = Time.unscaledTime;
+            if (_lastToggleUnscaledTime.TryGetValue(code, out float last) && (now - last) < 0.06f)
+            {
+                return false;
+            }
+            _lastToggleUnscaledTime[code] = now;
+            return true;
+        }
+
+        private Keyboard ResolveKeyboard() =>
+            Keyboard.current ?? InputSystem.GetDevice<Keyboard>();
+
+        private void CaptureGuiKeyboardEvent(Event ev)
+        {
+            if (ev == null) return;
+            if (ev.type == EventType.KeyDown && ev.keyCode != KeyCode.None)
+            {
+                bool isFirstDown = _guiHeldKeys.Add(ev.keyCode);
+                if (isFirstDown)
+                {
+                    _guiPressedKeys.Add(ev.keyCode);
+                    if (ev.keyCode == KeyCode.Space) _guiJumpQueued = true;
+                    else if (ev.keyCode == KeyCode.K) _guiKickDownQueued = true;
+                }
+
+                if (ev.keyCode == KeyCode.BackQuote || ev.keyCode == KeyCode.F1 || ev.keyCode == KeyCode.Escape ||
+                    (CurrentScreen == AppScreen.Playing && (ev.keyCode == KeyCode.Space || ev.keyCode == KeyCode.K ||
+                     ev.keyCode == KeyCode.R || ev.keyCode == KeyCode.M || ev.keyCode == KeyCode.C ||
+                     ev.keyCode == KeyCode.Alpha1 || ev.keyCode == KeyCode.Alpha2 || ev.keyCode == KeyCode.Alpha3 ||
+                     ev.keyCode == KeyCode.W || ev.keyCode == KeyCode.A || ev.keyCode == KeyCode.S || ev.keyCode == KeyCode.D ||
+                     ev.keyCode == KeyCode.UpArrow || ev.keyCode == KeyCode.DownArrow ||
+                     ev.keyCode == KeyCode.LeftArrow || ev.keyCode == KeyCode.RightArrow)))
+                {
+                    ev.Use();
+                }
+            }
+            else if (ev.type == EventType.KeyUp && ev.keyCode != KeyCode.None)
+            {
+                _guiHeldKeys.Remove(ev.keyCode);
+                if (ev.keyCode == KeyCode.K) _guiKickUpQueued = true;
+            }
         }
 
         public void OpenSettings(AppScreen returnScreen)
@@ -340,6 +414,7 @@ namespace BallKick.Game
             else if (CurrentScreen == AppScreen.Paused)
             {
                 CurrentScreen = AppScreen.Playing;
+                ClearGuiKeyboardFocusAndState();
             }
         }
 
@@ -1240,45 +1315,61 @@ namespace BallKick.Game
 
         private void HandleGlobalHotkeys()
         {
-            var kb = Keyboard.current;
-            if (kb == null) return;
-
-            if (kb.backquoteKey.wasPressedThisFrame || kb.f1Key.wasPressedThisFrame)
+            var kb = ResolveKeyboard();
+            bool devToggle = _guiPressedKeys.Remove(KeyCode.BackQuote) | _guiPressedKeys.Remove(KeyCode.F1) |
+                (kb != null && (kb.backquoteKey.wasPressedThisFrame || kb.f1Key.wasPressedThisFrame));
+            if (devToggle && TryAllowToggle(KeyCode.F1))
             {
                 IsDevOverlayOpen = !IsDevOverlayOpen;
+                _guiPressedKeys.Clear();
                 return;
             }
 
-            if (kb.escapeKey.wasPressedThisFrame && !IsCharging)
+            bool escPressed = _guiPressedKeys.Remove(KeyCode.Escape) | (kb != null && kb.escapeKey.wasPressedThisFrame);
+            if (escPressed && !IsCharging && TryAllowToggle(KeyCode.Escape))
             {
                 if (CurrentScreen == AppScreen.Playing || CurrentScreen == AppScreen.Paused)
                 {
                     TogglePause();
+                    _guiPressedKeys.Clear();
                     return;
                 }
                 if (CurrentScreen == AppScreen.Settings)
                 {
                     CurrentScreen = _settingsReturnScreen;
+                    _guiPressedKeys.Clear();
                     return;
                 }
             }
 
-            if (CurrentScreen != AppScreen.Playing) return;
+            if (CurrentScreen != AppScreen.Playing)
+            {
+                _guiPressedKeys.Clear();
+                return;
+            }
 
-            if (kb.rKey.wasPressedThisFrame) RestartDemo();
-            if (kb.mKey.wasPressedThisFrame)
+            bool rPressed = _guiPressedKeys.Remove(KeyCode.R) | (kb != null && kb.rKey.wasPressedThisFrame);
+            bool mPressed = _guiPressedKeys.Remove(KeyCode.M) | (kb != null && kb.mKey.wasPressedThisFrame);
+            bool cPressed = _guiPressedKeys.Remove(KeyCode.C) | (kb != null && kb.cKey.wasPressedThisFrame);
+            bool d1Pressed = _guiPressedKeys.Remove(KeyCode.Alpha1) | (kb != null && kb.digit1Key.wasPressedThisFrame);
+            bool d2Pressed = _guiPressedKeys.Remove(KeyCode.Alpha2) | (kb != null && kb.digit2Key.wasPressedThisFrame);
+            bool d3Pressed = _guiPressedKeys.Remove(KeyCode.Alpha3) | (kb != null && kb.digit3Key.wasPressedThisFrame);
+            _guiPressedKeys.Clear();
+
+            if (rPressed && TryAllowToggle(KeyCode.R)) RestartDemo();
+            if (mPressed && TryAllowToggle(KeyCode.M))
             {
                 ReduceMotion = !ReduceMotion;
                 ShowToast(ReduceMotion ? "Reduce Motion: ON" : "Reduce Motion: OFF");
             }
-            if (kb.cKey.wasPressedThisFrame)
+            if (cPressed && TryAllowToggle(KeyCode.C))
             {
                 World.RecallBall();
                 SyncVisualsFromWorld();
             }
-            if (kb.digit1Key.wasPressedThisFrame) LoadRoom(0, _selectedMode);
-            if (kb.digit2Key.wasPressedThisFrame) LoadRoom(1, _selectedMode);
-            if (kb.digit3Key.wasPressedThisFrame) LoadRoom(2, _selectedMode);
+            if (d1Pressed && TryAllowToggle(KeyCode.Alpha1)) LoadRoom(0, _selectedMode);
+            if (d2Pressed && TryAllowToggle(KeyCode.Alpha2)) LoadRoom(1, _selectedMode);
+            if (d3Pressed && TryAllowToggle(KeyCode.Alpha3)) LoadRoom(2, _selectedMode);
         }
 
         private void HandleInput()
@@ -1291,113 +1382,124 @@ namespace BallKick.Game
                 return;
             }
 
-            var kb = Keyboard.current;
+            var kb = ResolveKeyboard();
             var camFwd = _cam != null ? new SimVec3(_cam.transform.forward.x, 0f, _cam.transform.forward.z) : SimVec3.Forward;
             var camRight = _cam != null ? new SimVec3(_cam.transform.right.x, 0f, _cam.transform.right.z) : new SimVec3(1f, 0f, 0f);
-            if (kb != null)
+
+            float moveRight = 0f;
+            float moveForward = 0f;
+            bool leftPressed = _guiHeldKeys.Contains(KeyCode.A) || _guiHeldKeys.Contains(KeyCode.LeftArrow) || (kb != null && (kb.aKey.isPressed || kb.leftArrowKey.isPressed));
+            bool rightPressed = _guiHeldKeys.Contains(KeyCode.D) || _guiHeldKeys.Contains(KeyCode.RightArrow) || (kb != null && (kb.dKey.isPressed || kb.rightArrowKey.isPressed));
+            bool backPressed = _guiHeldKeys.Contains(KeyCode.S) || _guiHeldKeys.Contains(KeyCode.DownArrow) || (kb != null && (kb.sKey.isPressed || kb.downArrowKey.isPressed));
+            bool fwdPressed = _guiHeldKeys.Contains(KeyCode.W) || _guiHeldKeys.Contains(KeyCode.UpArrow) || (kb != null && (kb.wKey.isPressed || kb.upArrowKey.isPressed));
+            if (leftPressed) moveRight -= 1f;
+            if (rightPressed) moveRight += 1f;
+            if (backPressed) moveForward -= 1f;
+            if (fwdPressed) moveForward += 1f;
+            bool sprint = _guiHeldKeys.Contains(KeyCode.LeftShift) || _guiHeldKeys.Contains(KeyCode.RightShift) || (kb != null && (kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed));
+            bool jumpPressed = _guiJumpQueued || (kb != null && kb.spaceKey.wasPressedThisFrame);
+            _guiJumpQueued = false;
+
+            if (Player != null)
             {
-                float moveRight = 0f;
-                float moveForward = 0f;
-                if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) moveRight -= 1f;
-                if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) moveRight += 1f;
-                if (kb.sKey.isPressed || kb.downArrowKey.isPressed) moveForward -= 1f;
-                if (kb.wKey.isPressed || kb.upArrowKey.isPressed) moveForward += 1f;
-                bool sprint = kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed;
-
-                if (Player != null)
+                if (jumpPressed && Player.TryJump())
                 {
-                    if (kb.spaceKey.wasPressedThisFrame && Player.TryJump())
-                    {
-                        _shakeTrauma = ReduceMotion ? 0f : Mathf.Max(_shakeTrauma, 0.08f);
-                    }
-                    bool airHang = Player.IsAirborne && IsCharging && _comboArmedThisCharge;
-                    Player.Step(moveRight, moveForward, sprint, camFwd, camRight, World.Bounds, CurrentRoom.Props, World.IsPropShattered, Time.deltaTime, airHangActive: airHang);
-                    if (Player.IsMoving)
-                    {
-                        if (!IsCharging)
-                        {
-                            _currentAimDirXZ = new Vector3(Player.FacingDirXZ.X, 0f, Player.FacingDirXZ.Z).normalized;
-                        }
-                        World.SetTeePosition(Player.GetKickOrigin(World.Bounds, World.BallConfig.RadiusMeters, CurrentRoom.TeePosition.Y));
-                    }
+                    _shakeTrauma = ReduceMotion ? 0f : Mathf.Max(_shakeTrauma, 0.08f);
                 }
-
-                float spinDelta = 0f;
-                if (kb.qKey.isPressed) spinDelta -= 1f;
-                if (kb.eKey.isPressed) spinDelta += 1f;
-                CurrentSpin = Mathf.Clamp(CurrentSpin + spinDelta * Time.deltaTime * 1.6f, -1f, 1f);
-
-                if (kb.kKey.wasPressedThisFrame)
+                bool airHang = Player.IsAirborne && IsCharging && _comboArmedThisCharge;
+                Player.Step(moveRight, moveForward, sprint, camFwd, camRight, World.Bounds, CurrentRoom.Props, World.IsPropShattered, Time.deltaTime, airHangActive: airHang);
+                if (Player.IsMoving)
                 {
-                    _keyboardCharging = true;
-                    _keyboardCharge01 = 0.08f;
-                    _comboArmedThisCharge = Player != null && Player.IsAirborne && Player.IsWithinComboKickRadius(World.Ball.Position, World.Ball.IsInFlight);
-                    var ctx = LiveBallEligibilityGate.Evaluate(World.GetEligibilitySnapshot(), LiveBallGate, out var gateReason);
-                    if ((_comboArmedThisCharge || ctx == KickContext.LiveBallSkillCheck) && SkillCheck != null && SkillCheck.Begin(gateReason == LiveBallTriggerReason.None ? LiveBallTriggerReason.Airborne : gateReason, chaosEnabled: true))
+                    if (!IsCharging)
                     {
-                        World.KickTelemetry.Record(KickTelemetryEventKind.SkillCheckOpened, 0, SkillCheck.CurrentTier.TierId, 0, 0, ReleasePayloadKind.None, gateReason);
+                        _currentAimDirXZ = new Vector3(Player.FacingDirXZ.X, 0f, Player.FacingDirXZ.Z).normalized;
                     }
-                    else
-                    {
-                        StationaryCharge?.Begin();
-                    }
+                    World.SetTeePosition(Player.GetKickOrigin(World.Bounds, World.BallConfig.RadiusMeters, CurrentRoom.TeePosition.Y));
                 }
-                if (_keyboardCharging && kb.kKey.isPressed)
+            }
+
+            float spinDelta = 0f;
+            if (_guiHeldKeys.Contains(KeyCode.Q) || (kb != null && kb.qKey.isPressed)) spinDelta -= 1f;
+            if (_guiHeldKeys.Contains(KeyCode.E) || (kb != null && kb.eKey.isPressed)) spinDelta += 1f;
+            CurrentSpin = Mathf.Clamp(CurrentSpin + spinDelta * Time.deltaTime * 1.6f, -1f, 1f);
+
+            bool kickDown = _guiKickDownQueued || (kb != null && kb.kKey.wasPressedThisFrame);
+            bool kickHeld = _guiHeldKeys.Contains(KeyCode.K) || (kb != null && kb.kKey.isPressed);
+            bool kickUp = _guiKickUpQueued || (kb != null && kb.kKey.wasReleasedThisFrame);
+            _guiKickDownQueued = false;
+            _guiKickUpQueued = false;
+
+            if (kickDown)
+            {
+                _keyboardCharging = true;
+                _keyboardCharge01 = 0.08f;
+                _comboArmedThisCharge = Player != null && Player.IsAirborne && Player.IsWithinComboKickRadius(World.Ball.Position, World.Ball.IsInFlight);
+                var ctx = LiveBallEligibilityGate.Evaluate(World.GetEligibilitySnapshot(), LiveBallGate, out var gateReason);
+                if ((_comboArmedThisCharge || ctx == KickContext.LiveBallSkillCheck) && SkillCheck != null && SkillCheck.Begin(gateReason == LiveBallTriggerReason.None ? LiveBallTriggerReason.Airborne : gateReason, chaosEnabled: true))
                 {
-                    int deltaMs = Mathf.RoundToInt(Time.deltaTime * 1000f);
-                    if (SkillCheck != null && SkillCheck.IsActive)
-                    {
-                        SkillCheck.AdvanceMs(deltaMs);
-                        CurrentCharge01 = SkillCheck.RingProgressPct / 100f;
-                    }
-                    else
-                    {
-                        StationaryCharge?.AdvanceMs(deltaMs);
-                        _keyboardCharge01 = StationaryCharge != null ? StationaryCharge.PowerPct / 100f : Mathf.Clamp01(_keyboardCharge01 + Time.deltaTime * 0.92f);
-                        CurrentCharge01 = _keyboardCharge01;
-                    }
-                    IsInCancelZone = kb.escapeKey.isPressed;
-                    if (kb.escapeKey.wasPressedThisFrame)
-                    {
-                        _keyboardCharging = false;
-                        _comboArmedThisCharge = false;
-                        SkillCheck?.Reset();
-                        StationaryCharge?.Cancel();
-                        IsInCancelZone = false;
-                        ShowToast("Kick cancelled");
-                    }
+                    World.KickTelemetry.Record(KickTelemetryEventKind.SkillCheckOpened, 0, SkillCheck.CurrentTier.TierId, 0, 0, ReleasePayloadKind.None, gateReason);
                 }
-                if (_keyboardCharging && kb.kKey.wasReleasedThisFrame)
+                else
+                {
+                    StationaryCharge?.Begin();
+                }
+            }
+            if (_keyboardCharging && kickHeld)
+            {
+                int deltaMs = Mathf.RoundToInt(Time.deltaTime * 1000f);
+                if (SkillCheck != null && SkillCheck.IsActive)
+                {
+                    SkillCheck.AdvanceMs(deltaMs);
+                    CurrentCharge01 = SkillCheck.RingProgressPct / 100f;
+                }
+                else
+                {
+                    StationaryCharge?.AdvanceMs(deltaMs);
+                    _keyboardCharge01 = StationaryCharge != null ? StationaryCharge.PowerPct / 100f : Mathf.Clamp01(_keyboardCharge01 + Time.deltaTime * 0.92f);
+                    CurrentCharge01 = _keyboardCharge01;
+                }
+                bool escCancelKb = _guiHeldKeys.Contains(KeyCode.Escape) || (kb != null && kb.escapeKey.wasPressedThisFrame);
+                IsInCancelZone = escCancelKb;
+                if (escCancelKb)
                 {
                     _keyboardCharging = false;
-                    bool fireAerial = _comboArmedThisCharge && World.Ball.IsInFlight;
                     _comboArmedThisCharge = false;
-                    var cmd = BuildCurrentKeyboardKick(cancelled: false, consumeId: true);
-                    if (SkillCheck != null && SkillCheck.IsActive)
-                    {
-                        var outcome = SkillCheck.Release(chaosEnabled: true);
-                        ApplySkillCheckOutcome(outcome);
-                    }
-                    else
-                    {
-                        var outcome = StationaryCharge != null ? StationaryCharge.Release() : default;
-                        World.KickTelemetry.Record(KickTelemetryEventKind.KickStationaryCharged, 0, 0, outcome.PowerPct, 0, ReleasePayloadKind.None, LiveBallTriggerReason.None);
-                    }
-                    if (fireAerial)
-                    {
-                        int bonus = Config != null ? Config.PlayerMove.AirComboBonusMultiplierInt : 1;
-                        World.ApplyAerialComboKick(cmd, bonusMultiplierInt: bonus);
-                        _avatarRig?.TriggerKickSwing(aerial: true);
-                        ShowToast($"AIR COMBO! ({World.ComboMultiplier}x)");
-                    }
-                    else
-                    {
-                        World.ApplyKick(cmd);
-                    }
-                    ProcessSimEvents(World.DrainEvents());
-                    CurrentCharge01 = 0f;
+                    SkillCheck?.Reset();
+                    StationaryCharge?.Cancel();
                     IsInCancelZone = false;
+                    ShowToast("Kick cancelled");
                 }
+            }
+            if (_keyboardCharging && kickUp)
+            {
+                _keyboardCharging = false;
+                bool fireAerial = _comboArmedThisCharge && World.Ball.IsInFlight;
+                _comboArmedThisCharge = false;
+                var cmd = BuildCurrentKeyboardKick(cancelled: false, consumeId: true);
+                if (SkillCheck != null && SkillCheck.IsActive)
+                {
+                    var outcome = SkillCheck.Release(chaosEnabled: true);
+                    ApplySkillCheckOutcome(outcome);
+                }
+                else
+                {
+                    var outcome = StationaryCharge != null ? StationaryCharge.Release() : default;
+                    World.KickTelemetry.Record(KickTelemetryEventKind.KickStationaryCharged, 0, 0, outcome.PowerPct, 0, ReleasePayloadKind.None, LiveBallTriggerReason.None);
+                }
+                if (fireAerial)
+                {
+                    int bonus = Config != null ? Config.PlayerMove.AirComboBonusMultiplierInt : 1;
+                    World.ApplyAerialComboKick(cmd, bonusMultiplierInt: bonus);
+                    _avatarRig?.TriggerKickSwing(aerial: true);
+                    ShowToast($"AIR COMBO! ({World.ComboMultiplier}x)");
+                }
+                else
+                {
+                    World.ApplyKick(cmd);
+                }
+                ProcessSimEvents(World.DrainEvents());
+                CurrentCharge01 = 0f;
+                IsInCancelZone = false;
             }
 
             bool pointerDown = false;
@@ -2045,6 +2147,7 @@ namespace BallKick.Game
 
         private void OnGUI()
         {
+            CaptureGuiKeyboardEvent(Event.current);
             EnsureGuiStyles();
             float uiScale = Mathf.Clamp(Screen.height / 1080f, 0.72f, 1.65f);
             _lastUiScale = uiScale;
