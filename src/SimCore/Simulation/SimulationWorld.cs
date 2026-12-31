@@ -41,6 +41,7 @@ namespace BallKick.SimCore.Simulation
         public BallModifierPipeline ActiveModifiers { get; } = new BallModifierPipeline();
         public EnvironmentSurfaceDamageSystem EnvironmentDamage { get; } = new EnvironmentSurfaceDamageSystem();
         public BankPhysicsTuning? ActiveBankTuning { get; private set; }
+        public bool IsEndlessMode { get; set; }
         public float DamageScale { get; set; } = 1.0f;
         public RoomBounds Bounds { get; }
         public SimVec3 TeePosition { get; private set; }
@@ -463,7 +464,7 @@ namespace BallKick.SimCore.Simulation
                 return;
             }
 
-            if (RunState == RunState.Running)
+            if (!IsEndlessMode && RunState == RunState.Running)
             {
                 TimeRemainingSeconds = System.Math.Max(0f, TimeRemainingSeconds - dt);
                 if (TimeRemainingSeconds <= 0f && GetShatteredCount() < _breakableTotal)
@@ -606,7 +607,7 @@ namespace BallKick.SimCore.Simulation
             TotalCostCents += costDelta;
             Emit(SimEventType.PropShattered, prop.PropId, prop.Center, impactSpeed, ComboMultiplier, costDelta, _activeKickId);
 
-            if (RunState == RunState.Running && GetShatteredCount() >= _breakableTotal)
+            if (!IsEndlessMode && RunState == RunState.Running && GetShatteredCount() >= _breakableTotal)
             {
                 RunState = RunState.Won;
                 Emit(SimEventType.RunWon, null, prop.Center, impactSpeed, ComboMultiplier, 0, _activeKickId);
