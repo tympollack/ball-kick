@@ -41,6 +41,9 @@ namespace BallKick.Game
         public FenceBirdFlock BackyardBirds { get; private set; }
         public LoadoutProgression Progression { get; private set; }
         public RoomDefinition CurrentRoom { get; private set; }
+        public AppScreen CurrentScreen { get; private set; } = AppScreen.MainMenu;
+        public GamePlayMode CurrentPlayMode { get; private set; } = GamePlayMode.DailyEvent;
+        public int ActiveDailyBucketKey { get; private set; }
         public string ActiveModifierPreset { get; private set; } = "plain";
         public float DamageScale { get; set; } = 1.0f;
         public int CurrentRoomIndex { get; private set; }
@@ -87,6 +90,7 @@ namespace BallKick.Game
         private GameObject _groundAimArrow;
         private Material _groundAimArrowMat;
         private Vector3 _currentAimDirXZ = Vector3.forward;
+        private AppScreen _settingsReturnScreen = AppScreen.MainMenu;
         private bool _showTuningDrawer;
         private float _lastUiScale = 1f;
 
@@ -225,7 +229,72 @@ namespace BallKick.Game
             BuildShardPool();
             BuildShockwaveRing();
             BuildEnvDecalSystem();
-            LoadRoom(0, _selectedMode);
+            ActiveDailyBucketKey = DailyEventSelector.ComputeBucketKey(DateTime.UtcNow, Config.DailyEventRules.ResetUtcHour);
+            int dailyRoom = DailyEventSelector.SelectStageIndex(ActiveDailyBucketKey, _rooms.Count);
+            LoadRoom(dailyRoom, _selectedMode);
+            CurrentScreen = AppScreen.MainMenu;
+        }
+
+        public void StartPlayMode(GamePlayMode mode, int roomIndex = -1)
+        {
+            CurrentPlayMode = mode;
+            if (mode == GamePlayMode.DailyEvent)
+            {
+                ActiveDailyBucketKey = DailyEventSelector.ComputeBucketKey(DateTime.UtcNow, Config != null ? Config.DailyEventRules.ResetUtcHour : 0);
+                int dailyRoom = DailyEventSelector.SelectStageIndex(ActiveDailyBucketKey, _rooms.Count);
+                int chosenRoom = roomIndex >= 0 ? roomIndex : dailyRoom;
+                LoadRoom(chosenRoom, TrialMode.ClearAllTargets);
+                int dailySeed = DailyEventSelector.DeriveEventSeed(ActiveDailyBucketKey, CurrentRoom.Seed);
+                World.Rng.Reset(unchecked((uint)dailySeed));
+                World.IsEndlessMode = false;
+                ShowToast($"Daily Event {DailyEventSelector.FormatBucketDate(ActiveDailyBucketKey)}");
+            }
+            else if (mode == GamePlayMode.OpenPlay)
+            {
+                int chosenRoom = roomIndex >= 0 ? roomIndex : CurrentRoomIndex;
+                LoadRoom(chosenRoom, TrialMode.ClearAllTargets);
+                World.IsEndlessMode = true;
+                ShowToast("Open Play — Free Destruction!");
+            }
+            else
+            {
+                int chosenRoom = roomIndex >= 0 ? roomIndex : CurrentRoomIndex;
+                LoadRoom(chosenRoom, _selectedMode);
+                World.IsEndlessMode = false;
+                ShowToast($"Time Trial — {CurrentRoom.DisplayName}");
+            }
+            CurrentScreen = AppScreen.Playing;
+        }
+
+        public void OpenSettings(AppScreen returnScreen)
+        {
+            _settingsReturnScreen = returnScreen;
+            CurrentScreen = AppScreen.Settings;
+        }
+
+        public void OpenMainMenu()
+        {
+            IsCharging = false;
+            _pointerCharging = false;
+            _keyboardCharging = false;
+            _dragAim?.Cancel();
+            CurrentScreen = AppScreen.MainMenu;
+        }
+
+        public void TogglePause()
+        {
+            if (CurrentScreen == AppScreen.Playing)
+            {
+                IsCharging = false;
+                _pointerCharging = false;
+                _keyboardCharging = false;
+                _dragAim?.Cancel();
+                CurrentScreen = AppScreen.Paused;
+            }
+            else if (CurrentScreen == AppScreen.Paused)
+            {
+                CurrentScreen = AppScreen.Playing;
+            }
         }
 
         private void OnConfigChanged()
@@ -473,6 +542,7 @@ namespace BallKick.Game
 
             float duration = mode == TrialMode.MaxDamageIn60s ? 60f : CurrentRoom.RoundDurationSeconds;
             World = new SimulationWorld(CurrentRoom.Seed, CurrentRoom.Bounds, CurrentRoom.TeePosition, CurrentRoom.Props, duration);
+            World.IsEndlessMode = CurrentPlayMode == GamePlayMode.OpenPlay;
             if (Player == null)
             {
                 Player = new PlayerMover(Config != null ? Config.PlayerMove : PlayerMoveConfig.Default, CurrentRoom.TeePosition);
@@ -944,7 +1014,10 @@ namespace BallKick.Game
             if (_toastTimer > 0f) _toastTimer -= Time.unscaledDeltaTime;
 
             HandleGlobalHotkeys();
-            HandleInput();
+            if (CurrentScreen == AppScreen.Playing)
+            {
+                HandleInput();
+            }
             UpdateShards(Time.deltaTime);
             if (_shockwaveTimer > 0f && _shockwaveRing != null)
             {
@@ -993,6 +1066,7 @@ namespace BallKick.Game
         private void FixedUpdate()
         {
             if (!_mockModeEnabled || World == null) return;
+            if (CurrentScreen != AppScreen.Playing) return;
             if (_hitstopRemaining > 0f)
             {
                 _hitstopRemaining -= Time.fixedDeltaTime;
@@ -1009,6 +1083,22 @@ namespace BallKick.Game
         {
             var kb = Keyboard.current;
             if (kb == null) return;
+
+            if (kb.escapeKey.wasPressedThisFrame && !IsCharging)
+            {
+                if (CurrentScreen == AppScreen.Playing || CurrentScreen == AppScreen.Paused)
+                {
+                    TogglePause();
+                    return;
+                }
+                if (CurrentScreen == AppScreen.Settings)
+                {
+                    CurrentScreen = _settingsReturnScreen;
+                    return;
+                }
+            }
+
+            if (CurrentScreen != AppScreen.Playing) return;
 
             if (kb.rKey.wasPressedThisFrame) RestartDemo();
             if (kb.mKey.wasPressedThisFrame)
@@ -1561,7 +1651,7 @@ namespace BallKick.Game
             float rw = 476f;
             float rx = (vw - rw) * 0.5f;
             if (new Rect(rx - 4, 12, rw + 8, 72).Contains(guiPos)) return true;
-            if (new Rect(vw - 252, 12, 240, 122).Contains(guiPos)) return true;
+            if (new Rect(vw - 252, 12, 240, 150).Contains(guiPos)) return true;
             return false;
         }
 
@@ -1614,15 +1704,32 @@ namespace BallKick.Game
                 return;
             }
 
+            if (CurrentScreen == AppScreen.MainMenu)
+            {
+                DrawMainMenuOverlay(vw, vh);
+                GUI.matrix = prevMatrix;
+                return;
+            }
+
+            if (CurrentScreen == AppScreen.Settings)
+            {
+                DrawSettingsOverlay(vw, vh);
+                GUI.matrix = prevMatrix;
+                return;
+            }
+
             var snap = World.CaptureSnapshot();
             bool isDirty = Config != null && Config.IsTuningDirty;
             bool eventEligible = Config != null && Config.IsDailyEventEligible(Mathf.RoundToInt(Ledger.TotalDamageUsd));
 
             // Top-left goal & damage ledger card.
             DrawRect(new Rect(16, 16, 298, 110), new Color(0.10f, 0.09f, 0.08f, 0.88f));
-            string goalText = _selectedMode == TrialMode.MaxDamageIn60s
-                ? $"{CurrentRoom.DisplayName} — 60s MAX DAMAGE"
-                : $"{CurrentRoom.DisplayName} — CLEAR {snap.BreakableTotalCount}";
+            string modeTag = DailyEventSelector.FormatModeTitle(CurrentPlayMode).ToUpperInvariant();
+            string goalText = CurrentPlayMode == GamePlayMode.OpenPlay
+                ? $"{CurrentRoom.DisplayName} — OPEN PLAY"
+                : (_selectedMode == TrialMode.MaxDamageIn60s
+                    ? $"{CurrentRoom.DisplayName} — {modeTag} (60s)"
+                    : $"{CurrentRoom.DisplayName} — {modeTag}");
             GUI.Label(new Rect(28, 22, 274, 22), goalText, _headerStyle);
             GUI.Label(new Rect(28, 44, 130, 30), $"{snap.ShatteredCount} / {snap.BreakableTotalCount}", _valueStyle);
             GUI.Label(new Rect(156, 44, 148, 30), HudFormatter.FormatCurrencyUsd(Ledger.TotalDamageUsd), _valueStyle);
@@ -1708,15 +1815,18 @@ namespace BallKick.Game
             }
 
             // Top-right timer & controls.
-            DrawRect(new Rect(vw - 248, 16, 232, 114), new Color(0.10f, 0.09f, 0.08f, 0.88f));
+            DrawRect(new Rect(vw - 248, 16, 232, 142), new Color(0.10f, 0.09f, 0.08f, 0.88f));
             Color prevColor = _valueStyle.normal.textColor;
-            _valueStyle.normal.textColor = snap.TimeRemainingSeconds < 10f ? Palette.HudDangerRed : Palette.HudTextLight;
-            GUI.Label(new Rect(vw - 236, 22, 110, 32), HudFormatter.FormatSeconds(snap.TimeRemainingSeconds), _valueStyle);
+            string timerText = CurrentPlayMode == GamePlayMode.OpenPlay ? "OPEN" : HudFormatter.FormatSeconds(snap.TimeRemainingSeconds);
+            _valueStyle.normal.textColor = (CurrentPlayMode != GamePlayMode.OpenPlay && snap.TimeRemainingSeconds < 10f) ? Palette.HudDangerRed : Palette.HudTextLight;
+            GUI.Label(new Rect(vw - 236, 22, 110, 32), timerText, _valueStyle);
             _valueStyle.normal.textColor = prevColor;
 
             if (GUI.Button(new Rect(vw - 120, 24, 92, 26), "Restart (R)", _buttonStyle)) RestartDemo();
-            if (GUI.Button(new Rect(vw - 236, 60, 208, 24), ReduceMotion ? "Reduce Motion: ON (M)" : "Reduce Motion: OFF (M)", _buttonStyle)) ReduceMotion = !ReduceMotion;
-            if (GUI.Button(new Rect(vw - 236, 88, 208, 24), _showTuningDrawer ? "Hide Ball & Physics" : "Ball & Physics Tuning", _buttonStyle)) _showTuningDrawer = !_showTuningDrawer;
+            if (GUI.Button(new Rect(vw - 236, 60, 100, 24), "Menu (Esc)", _buttonStyle)) TogglePause();
+            if (GUI.Button(new Rect(vw - 130, 60, 102, 24), "Settings", _buttonStyle)) OpenSettings(AppScreen.Playing);
+            if (GUI.Button(new Rect(vw - 236, 88, 208, 24), ReduceMotion ? "Reduce Motion: ON (M)" : "Reduce Motion: OFF (M)", _buttonStyle)) ReduceMotion = !ReduceMotion;
+            if (GUI.Button(new Rect(vw - 236, 116, 208, 24), _showTuningDrawer ? "Hide Ball & Physics" : "Ball & Physics Tuning", _buttonStyle)) _showTuningDrawer = !_showTuningDrawer;
 
             // Charge bar while aiming.
             if (IsCharging)
@@ -1741,8 +1851,15 @@ namespace BallKick.Game
                 GUI.Label(new Rect((vw - 380) * 0.5f, 96, 380, 22), _lastToast, _headerStyle);
             }
 
+            if (CurrentScreen == AppScreen.Paused)
+            {
+                DrawPauseOverlay(vw, vh);
+                GUI.matrix = prevMatrix;
+                return;
+            }
+
             // High-contrast summary banner with crisp border, itemized collateral damage receipt & eligibility badge.
-            if (snap.RunState == RunState.Won || snap.RunState == RunState.Lost)
+            if (!World.IsEndlessMode && (snap.RunState == RunState.Won || snap.RunState == RunState.Lost))
             {
                 long elapsedMs = (long)Mathf.Round((World.RoundDurationSeconds - snap.TimeRemainingSeconds) * 1000f);
                 var receipt = Ledger.BuildReceipt(elapsedMs, snap.KicksTaken, CurrentRoom.Par.GoldDamageUsd);
@@ -1785,6 +1902,151 @@ namespace BallKick.Game
             }
 
             GUI.matrix = prevMatrix;
+        }
+
+        private void DrawMainMenuOverlay(float vw, float vh)
+        {
+            DrawRect(new Rect(0, 0, vw, vh), new Color(0.06f, 0.05f, 0.04f, 0.56f));
+            float mw = 540f;
+            float mh = 432f;
+            float mx = (vw - mw) * 0.5f;
+            float my = (vh - mh) * 0.5f;
+            DrawRect(new Rect(mx - 3, my - 3, mw + 6, mh + 6), Palette.HudAccentGold);
+            DrawRect(new Rect(mx, my, mw, mh), new Color(0.09f, 0.08f, 0.07f, 0.95f));
+
+            _bannerTitleStyle.normal.textColor = Palette.HudAccentGold;
+            GUI.Label(new Rect(mx, my + 20, mw, 40), "BALL-KICK", _bannerTitleStyle);
+            GUI.Label(new Rect(mx + 24, my + 60, mw - 48, 22), "One kick. Wild physics. Shared casual destruction.", _smallStyle);
+
+            int dailyRoomIdx = DailyEventSelector.SelectStageIndex(ActiveDailyBucketKey, _rooms.Count);
+            string dailyDate = DailyEventSelector.FormatBucketDate(ActiveDailyBucketKey);
+
+            // Three core play modes.
+            if (GUI.Button(new Rect(mx + 38, my + 100, mw - 76, 48), $"DAILY EVENT  —  {dailyDate}  •  {_rooms[dailyRoomIdx].DisplayName}", _buttonStyle))
+            {
+                StartPlayMode(GamePlayMode.DailyEvent, dailyRoomIdx);
+            }
+            GUI.Label(new Rect(mx + 38, my + 150, mw - 76, 18), "One shared room • Unlimited drop-ins • Wild ball mods active", _smallStyle);
+
+            if (GUI.Button(new Rect(mx + 38, my + 180, mw - 76, 46), $"TIME TRIAL  —  {_rooms[CurrentRoomIndex].DisplayName} (Par Medals)", _buttonStyle))
+            {
+                StartPlayMode(GamePlayMode.TimeTrial, CurrentRoomIndex);
+            }
+            GUI.Label(new Rect(mx + 38, my + 228, mw - 76, 18), "Race the clock: Clear All Targets or 60s Max Damage", _smallStyle);
+
+            if (GUI.Button(new Rect(mx + 38, my + 258, mw - 76, 46), $"OPEN PLAY  —  {_rooms[CurrentRoomIndex].DisplayName} (No Timer)", _buttonStyle))
+            {
+                StartPlayMode(GamePlayMode.OpenPlay, CurrentRoomIndex);
+            }
+            GUI.Label(new Rect(mx + 38, my + 306, mw - 76, 18), "Free roam sandbox • Blast walls, test mods, zero timer pressure", _smallStyle);
+
+            // Stage quick-pick.
+            float bw = (mw - 92) / 3f;
+            for (int i = 0; i < _rooms.Count; i++)
+            {
+                bool active = i == CurrentRoomIndex;
+                if (GUI.Button(new Rect(mx + 38 + i * (bw + 8), my + 334, bw, 28), active ? $"[{_rooms[i].DisplayName}]" : _rooms[i].DisplayName, _buttonStyle))
+                {
+                    LoadRoom(i, _selectedMode);
+                }
+            }
+
+            if (GUI.Button(new Rect(mx + 38, my + 378, mw - 76, 36), "Settings", _buttonStyle))
+            {
+                OpenSettings(AppScreen.MainMenu);
+            }
+        }
+
+        private void DrawPauseOverlay(float vw, float vh)
+        {
+            DrawRect(new Rect(0, 0, vw, vh), new Color(0.06f, 0.05f, 0.04f, 0.58f));
+            float mw = 380f;
+            float mh = 290f;
+            float mx = (vw - mw) * 0.5f;
+            float my = (vh - mh) * 0.5f;
+            DrawRect(new Rect(mx - 3, my - 3, mw + 6, mh + 6), Palette.HudAccentGold);
+            DrawRect(new Rect(mx, my, mw, mh), new Color(0.09f, 0.08f, 0.07f, 0.96f));
+
+            _bannerTitleStyle.normal.textColor = Palette.HudTextLight;
+            GUI.Label(new Rect(mx, my + 18, mw, 36), "PAUSED", _bannerTitleStyle);
+            GUI.Label(new Rect(mx + 20, my + 56, mw - 40, 20), $"{DailyEventSelector.FormatModeTitle(CurrentPlayMode)}  •  {CurrentRoom.DisplayName}", _smallStyle);
+
+            if (GUI.Button(new Rect(mx + 44, my + 90, mw - 88, 36), "Resume (Esc)", _buttonStyle)) TogglePause();
+            if (GUI.Button(new Rect(mx + 44, my + 134, mw - 88, 36), "Restart Room (R)", _buttonStyle))
+            {
+                RestartDemo();
+                CurrentScreen = AppScreen.Playing;
+            }
+            if (GUI.Button(new Rect(mx + 44, my + 178, mw - 88, 36), "Settings", _buttonStyle)) OpenSettings(AppScreen.Paused);
+            if (GUI.Button(new Rect(mx + 44, my + 222, mw - 88, 36), "Main Menu", _buttonStyle)) OpenMainMenu();
+        }
+
+        private void DrawSettingsOverlay(float vw, float vh)
+        {
+            DrawRect(new Rect(0, 0, vw, vh), new Color(0.06f, 0.05f, 0.04f, 0.62f));
+            float mw = 520f;
+            float mh = 390f;
+            float mx = (vw - mw) * 0.5f;
+            float my = (vh - mh) * 0.5f;
+            DrawRect(new Rect(mx - 3, my - 3, mw + 6, mh + 6), Palette.HudAccentGold);
+            DrawRect(new Rect(mx, my, mw, mh), new Color(0.09f, 0.08f, 0.07f, 0.96f));
+
+            _bannerTitleStyle.normal.textColor = Palette.HudAccentGold;
+            GUI.Label(new Rect(mx, my + 18, mw, 36), "SETTINGS", _bannerTitleStyle);
+
+            if (GUI.Button(new Rect(mx + 42, my + 74, mw - 84, 32), ReduceMotion ? "Reduce Motion: ON (Calm camera & wobble)" : "Reduce Motion: OFF (Full punch & shake)", _buttonStyle))
+            {
+                ReduceMotion = !ReduceMotion;
+            }
+
+            if (Config != null)
+            {
+                var cam = Config.CameraFollow;
+                GUI.Label(new Rect(mx + 42, my + 122, 180, 22), $"Camera FOV: {cam.FovDeg}°", _receiptStyle);
+                int newFov = Mathf.RoundToInt(GUI.HorizontalSlider(new Rect(mx + 224, my + 127, mw - 266, 18), cam.FovDeg, 45, 80));
+                if (newFov != cam.FovDeg)
+                {
+                    Config.SetCameraFollow(new CameraFollowConfig(cam.OffsetRightCm, cam.OffsetUpCm, cam.OffsetBackCm, cam.CenterBiasPct, cam.SmoothSpeedPct, newFov, cam.LookHeightCm), markDirty: false);
+                }
+
+                var drag = Config.DragAim;
+                string polarityLabel = drag.DragPolarityInverted ? "Drag Polarity: Slingshot Pull-Back" : "Drag Polarity: Drag Forward";
+                if (GUI.Button(new Rect(mx + 42, my + 158, mw - 84, 32), polarityLabel, _buttonStyle))
+                {
+                    Config.SetDragAim(new DragAimConfig(drag.FullPowerDragViewportHeightPct, drag.DragDeadzoneViewportHeightPct, drag.DragPolarityInverted ? 0 : 1, drag.MinLoftPct, drag.MaxChargeLoftBonusPct, drag.MaxLateralAimPct), markDirty: false);
+                }
+
+                GUI.Label(new Rect(mx + 42, my + 206, 180, 22), $"Drag Full Power: {drag.FullPowerDragViewportHeightPct}%", _receiptStyle);
+                int newPct = Mathf.RoundToInt(GUI.HorizontalSlider(new Rect(mx + 224, my + 211, mw - 266, 18), drag.FullPowerDragViewportHeightPct, 15, 45));
+                if (newPct != drag.FullPowerDragViewportHeightPct)
+                {
+                    Config.SetDragAim(new DragAimConfig(newPct, drag.DragDeadzoneViewportHeightPct, drag.DragPolarityInverted ? 1 : 0, drag.MinLoftPct, drag.MaxChargeLoftBonusPct, drag.MaxLateralAimPct), markDirty: false);
+                }
+
+                GUI.Label(new Rect(mx + 42, my + 244, 180, 22), $"Damage Scale: {Mathf.RoundToInt(DamageScale * 100f)}%", _receiptStyle);
+                float newScale = GUI.HorizontalSlider(new Rect(mx + 224, my + 249, mw - 266, 18), DamageScale, 0.25f, 2.0f);
+                if (!Mathf.Approximately(newScale, DamageScale))
+                {
+                    DamageScale = Mathf.Round(newScale * 20f) / 20f;
+                    if (World != null) World.DamageScale = DamageScale;
+                    if (!Mathf.Approximately(DamageScale, 1.0f)) Config.MarkTuningDirty();
+                }
+                GUI.Label(new Rect(mx + 42, my + 272, mw - 84, 18), Config.IsTuningDirty ? "Active status: Sandbox / Tuned (dev tuning enabled)" : "Active status: Daily Event defaults", _smallStyle);
+
+                if (GUI.Button(new Rect(mx + 42, my + 302, mw - 84, 30), "Reset Settings & Physics to Defaults", _buttonStyle))
+                {
+                    ReduceMotion = false;
+                    DamageScale = 1.0f;
+                    if (World != null) World.DamageScale = 1.0f;
+                    Config.ResetTuningToDefaults();
+                    if (World != null) World.ApplyBankPhysicsTuning(Config.BankPhysics);
+                }
+            }
+
+            if (GUI.Button(new Rect(mx + 42, my + 340, mw - 84, 36), "Back", _buttonStyle))
+            {
+                CurrentScreen = _settingsReturnScreen;
+            }
         }
     }
 }
