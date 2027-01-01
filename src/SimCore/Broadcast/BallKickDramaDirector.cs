@@ -219,14 +219,33 @@ namespace BallKick.SimCore.Broadcast
                 }
             }
 
+            int availableSourceSpan = maxTime - minTime;
             var cuts = new List<DirectorCameraCut>(cutCount);
             int cursor = 0;
             for (int c = 0; c < cutCount; c++)
             {
                 int end = (c == cutCount - 1) ? targetDurationMs : cursor + cutDurationMs;
-                bool isSlowMo = slowMoSet.Contains(c);
-                int srcStart = peakSourceMs[c];
-                int srcSpan = isSlowMo ? (end - cursor) * SlowMoRatePct / 100 : (end - cursor);
+                bool isOutro = c == cutCount - 1;
+                bool isSlowMo = !isOutro && slowMoSet.Contains(c);
+                int outputSpan = end - cursor;
+                int desiredSrcSpan = isOutro ? 0 : (isSlowMo ? outputSpan * SlowMoRatePct / 100 : outputSpan);
+                int clampedSrcSpan = System.Math.Min(desiredSrcSpan, availableSourceSpan);
+
+                int srcStart;
+                int srcEnd;
+                if (isOutro)
+                {
+                    srcStart = maxTime;
+                    srcEnd = maxTime;
+                }
+                else
+                {
+                    srcStart = peakSourceMs[c] - (clampedSrcSpan / 2);
+                    if (srcStart < minTime) srcStart = minTime;
+                    if (srcStart + clampedSrcSpan > maxTime) srcStart = maxTime - clampedSrcSpan;
+                    srcEnd = srcStart + clampedSrcSpan;
+                }
+
                 DirectorCameraTrackMode mode = isSlowMo && c != 0
                     ? DirectorCameraTrackMode.SlowMoClimax
                     : peakModes[c];
@@ -235,7 +254,7 @@ namespace BallKick.SimCore.Broadcast
                     cursor,
                     end,
                     srcStart,
-                    srcStart + srcSpan,
+                    srcEnd,
                     peakScores[c],
                     isSlowMo ? SlowMoRatePct : NormalRatePct,
                     mode));

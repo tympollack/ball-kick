@@ -145,6 +145,43 @@ namespace BallKick.SimCore.Tests
         }
 
         [Fact]
+        public void DramaDirector_Short15sCapture_NeverOverrunsRecordedTimestamps()
+        {
+            var samples = new List<KickTelemetrySample>();
+            const int sampleCount = 15 * 20; // 15s @ 20Hz -> 0..14,950 ms
+            for (int i = 0; i < sampleCount; i++)
+            {
+                bool isPeak = i == 40 || i == 150 || i == 260;
+                samples.Add(new KickTelemetrySample(
+                    i,
+                    i * 50,
+                    1,
+                    i * 10,
+                    500,
+                    0,
+                    300,
+                    0,
+                    0,
+                    isPeak ? 25_000 : 100,
+                    isPeak ? (byte)4 : (byte)1,
+                    isPeak ? TelemetrySampleEventType.Explosion : TelemetrySampleEventType.Bounce));
+            }
+
+            int minTime = samples[0].TimeMs;
+            int maxTime = samples[samples.Count - 1].TimeMs;
+            DirectorTimeline timeline = new BallKickDramaDirector().BuildTimeline("short-15s", samples);
+
+            Assert.Equal(BallKickDramaDirector.DefaultTargetDurationMs, timeline.TargetDurationMs);
+            for (int i = 0; i < timeline.Cuts.Count; i++)
+            {
+                DirectorCameraCut cut = timeline.Cuts[i];
+                Assert.True(cut.SourceStartMs >= minTime, $"Cut {i} starts before recording: {cut.SourceStartMs} < {minTime}");
+                Assert.True(cut.SourceEndMs <= maxTime, $"Cut {i} overruns recording: {cut.SourceEndMs} > {maxTime}");
+                Assert.True(cut.SourceEndMs >= cut.SourceStartMs);
+            }
+        }
+
+        [Fact]
         public void DailyChallengeSeedBridge_ProducesIdenticalLayoutAcrossClients_AndEvaluatesTitles()
         {
             ulong seedA = DailyChallengeSeedBridge.ComputeDailySeed(20270101, "backyard_fence");
