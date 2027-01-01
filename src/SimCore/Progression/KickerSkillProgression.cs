@@ -24,35 +24,37 @@ namespace BallKick.SimCore.Progression
     /// <summary>
     /// Character kicking skill progression using whole-number XP &amp; levels:
     /// - Lv 1 ("Wobbly Ankles"): under-developed muscles (68% max power, 62% accuracy, 75% hitbox).
-    /// - Lv 10 ("Proficient"): 100% power, 98% accuracy, 100% hitbox.
-    /// - Lv 25 ("S-Rank Legend"): 110% power, 100% laser accuracy, 118% hitbox — absurd long-haul XP curve.
+    /// - Lv 100 ("Pro Kicker"): 100% power, 98% accuracy, 100% hitbox.
+    /// - Lv 125 ("S-Rank Legend"): 110% power, 100% laser accuracy, 118% hitbox — long-haul prestige grind.
     /// Zero UnityEngine dependencies.
     /// </summary>
     public sealed class KickerSkillProgression
     {
-        public const int ProficientLevel = 10;
-        public const int SRankLevel = 25;
+        public const int ProficientLevel = 100;
+        public const int SRankLevel = 125;
 
         public int TotalXp { get; private set; }
         public int Level { get; private set; } = 1;
 
+        public bool IsPro => Level >= ProficientLevel;
         public bool IsSRank => Level >= SRankLevel;
-        public string RankCode => IsSRank ? "S" : (Level >= 18 ? "A" : (Level >= ProficientLevel ? "B" : (Level >= 5 ? "C" : "D")));
+        public string RankCode => IsSRank ? "S" : (IsPro ? "P" : (Level >= 80 ? "A" : (Level >= 50 ? "B" : (Level >= 20 ? "C" : "D"))));
 
         public string Title
         {
             get
             {
                 if (Level >= SRankLevel) return "S-Rank Legend";
-                if (Level >= 18) return "Yard Veteran";
-                if (Level >= ProficientLevel) return "Proficient Kicker";
-                if (Level >= 5) return "Growing Leg";
+                if (Level >= ProficientLevel) return "Pro Kicker";
+                if (Level >= 80) return "Sharp Striker";
+                if (Level >= 50) return "Yard Regular";
+                if (Level >= 20) return "Growing Leg";
                 return "Wobbly Ankles";
             }
         }
 
         /// <summary>
-        /// Max ball launch power percentage: 68% at Lv 1 -> 100% at Lv 10 -> 110% at Lv 25 (S-Rank).
+        /// Max ball launch power percentage: 68% at Lv 1 -> 100% at Lv 100 (Pro) -> 110% at Lv 125 (S-Rank).
         /// </summary>
         public int MaxPowerPct
         {
@@ -69,7 +71,7 @@ namespace BallKick.SimCore.Progression
         }
 
         /// <summary>
-        /// Ball accuracy percentage: 62% at Lv 1 -> 98% at Lv 10 -> 100% at Lv 25.
+        /// Ball accuracy percentage: 62% at Lv 1 -> 98% at Lv 100 (Pro) -> 100% at Lv 125 (S-Rank).
         /// </summary>
         public int AccuracyPct
         {
@@ -86,7 +88,7 @@ namespace BallKick.SimCore.Progression
         }
 
         /// <summary>
-        /// Effective target hitbox scale percentage: 75% at Lv 1 -> 100% at Lv 10 -> 118% at Lv 25.
+        /// Effective target hitbox scale percentage: 75% at Lv 1 -> 100% at Lv 100 (Pro) -> 118% at Lv 125 (S-Rank).
         /// </summary>
         public int HitboxScalePct
         {
@@ -106,8 +108,8 @@ namespace BallKick.SimCore.Progression
         public int NextLevelXp => Level >= SRankLevel ? XpRequiredForLevel(SRankLevel) : XpRequiredForLevel(Level + 1);
 
         /// <summary>
-        /// Gentle early curve to reach Lv 10 (100% proficiency), steep prestige
-        /// curve to reach Lv 25 (110% / S-Rank — long-haul grind!).
+        /// Smooth 100-level progression curve to reach Pro (100% proficiency = 98,010 XP),
+        /// followed by a steep prestige curve to Lv 125 (S-Rank Legend = 791,760 XP).
         /// </summary>
         public static int XpRequiredForLevel(int level)
         {
@@ -115,10 +117,10 @@ namespace BallKick.SimCore.Progression
             if (level <= ProficientLevel)
             {
                 int n = level - 1;
-                return n * n * 22; // Lv 10 = 1,782 XP
+                return n * n * 10; // Lv 100 = 98,010 XP
             }
             int over = level - ProficientLevel;
-            return XpRequiredForLevel(ProficientLevel) + (over * 650) + (over * over * 145); // Lv 25 = 44,157 XP
+            return XpRequiredForLevel(ProficientLevel) + (over * 4000) + (over * over * 950); // Lv 125 = 791,760 XP
         }
 
         public bool AddXp(int amount)

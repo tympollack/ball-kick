@@ -40,7 +40,7 @@ namespace BallKick.SimCore.Simulation
         public IDeterministicRng Rng { get; }
         public SurfaceMaterialMatrix Materials { get; }
         public BallPhysicsConfig BallConfig { get; }
-        public BallModifierPipeline ActiveModifiers { get; } = new BallModifierPipeline();
+        public BallModifierPipeline ActiveModifiers { get; private set; } = new BallModifierPipeline();
         public EnvironmentSurfaceDamageSystem EnvironmentDamage { get; } = new EnvironmentSurfaceDamageSystem();
         public BallHitstopCoordinator Hitstop { get; } = new BallHitstopCoordinator();
         public KickTelemetryRingBuffer KickTelemetry { get; } = new KickTelemetryRingBuffer();
@@ -74,11 +74,30 @@ namespace BallKick.SimCore.Simulation
         public int KicksTaken { get; private set; }
         public float TimeRemainingSeconds { get; private set; }
         public BallState Ball => _ball;
+        public long ActiveKickId => _activeKickId;
+        public const int MaxExtraLiveBalls = 7;
+        public int ExtraLiveBallCount => _extraLiveBalls.Count;
+        public int ActiveLiveBallCount => (_ball.IsInFlight && !IsBallOutOfBounds ? 1 : 0) + _extraLiveBalls.Count;
+
+        public BallState GetExtraLiveBall(int index) => _extraLiveBalls[index].State;
+        public int GetExtraLiveBallId(int index) => _extraLiveBalls[index].Id;
+        public BallModifierPipeline GetExtraLiveBallModifiers(int index) => _extraLiveBalls[index].Modifiers;
+
+        private sealed class ExtraLiveBall
+        {
+            public int Id;
+            public BallState State;
+            public int MsSinceLastBounce;
+            public long LastKickId;
+            public BallModifierPipeline Modifiers = new BallModifierPipeline();
+        }
 
         private readonly List<PropDefinition> _definitions;
         private readonly bool[] _shattered;
         private readonly List<SimEvent> _pendingEvents = new List<SimEvent>();
         private readonly List<SurfaceHitOutcome> _pendingSurfaceHits = new List<SurfaceHitOutcome>();
+        private readonly List<ExtraLiveBall> _extraLiveBalls = new List<ExtraLiveBall>();
+        private int _nextExtraBallId = 1;
         private BallState _ball;
         private long _activeKickId;
         private readonly int _initialSeed;
@@ -199,6 +218,8 @@ namespace BallKick.SimCore.Simulation
             _activeKickId = 0;
             TimeRemainingSeconds = RoundDurationSeconds;
             ActiveModifiers.ResetFlightState();
+            _extraLiveBalls.Clear();
+            _nextExtraBallId = 1;
             _ball = new BallState(TeePosition, SimVec3.Zero, SimVec3.Zero, false, 0f, 0f);
         }
 
@@ -260,6 +281,55 @@ namespace BallKick.SimCore.Simulation
             ComboMultiplier = 0;
 
             Emit(SimEventType.KickLaunched, null, TeePosition, launchVel.Magnitude, 0, 0, command.KickId);
+            return true;
+        }
+
+        /// <summary>
+        /// Kicks a targeted live ball from its current position without recalling it to the tee
+        /// and without granting aerial combo multiplier bonuses (for grounded live-ball kicks).
+        /// </summary>
+        public bool ApplyLiveBallKick(KickCommand command)
+        {
+            if (RunState == RunState.Won || RunState == RunState.Lost || !_ball.IsInFlight || IsBallOutOfBounds)
+            {
+                return false;
+            }
+            if (command.IsCancelled)
+            {
+                Emit(SimEventType.KickCancelled, null, _ball.Position, 0f, ComboMultiplier, 0);
+                return false;
+            }
+            if (RunState == RunState.Ready)
+            {
+                StartRun();
+            }
+
+            KickCommand effectiveCmd = command;
+            float overcapMult = 1.0f;
+            LastKickShankDeg = 0f;
+            if (EnforceSkillProgression)
+            {
+                var skillRes = Skill.ApplyToKick(command, Rng);
+                effectiveCmd = skillRes.AdjustedCommand;
+                overcapMult = Skill.OvercapVelocityMultiplier;
+                LastKickShankDeg = skillRes.ShankAngleDeg;
+                Skill.AddXp(12);
+                if (skillRes.WasShanked)
+                {
+                    Emit(SimEventType.KickShanked, null, _ball.Position, skillRes.ShankAngleDeg, ComboMultiplier, 0, command.KickId);
+                }
+            }
+
+            SimVec3 origin = _ball.Position;
+            SimVec3 launchVel = BallPhysicsModel.ComputeLaunchVelocity(effectiveCmd, BallConfig) * overcapMult;
+            launchVel = ActiveModifiers.OnLaunch(launchVel, isSkillCheckOrSkinTriggered: ActiveModifiers.ActiveModifiers.Count > 0);
+            SimVec3 spin = effectiveCmd.SpinVec * 8.0f;
+            _ball = new BallState(origin, launchVel, spin, true, 0f, 0f);
+            _activeKickId = command.KickId;
+            KicksTaken += 1;
+            HasPriorSetupKick = true;
+
+            Emit(SimEventType.KickLaunched, null, origin, launchVel.Magnitude, ComboMultiplier, 0, command.KickId);
             return true;
         }
 
@@ -351,12 +421,147 @@ namespace BallKick.SimCore.Simulation
             return new BallEligibilitySnapshot(heightCm, speedCm, MsSinceLastBounce, HasPriorSetupKick);
         }
 
-        public void SpawnLiveBouncingBall(SimVec3 velocity)
+        public void SpawnLiveBouncingBall(SimVec3 velocity, SimVec3? spawnOffset = null)
         {
-            SimVec3 spawnPos = new SimVec3(TeePosition.X, Bounds.Min.Y + BallConfig.RadiusMeters + 0.9f, TeePosition.Z);
-            _ball = new BallState(spawnPos, velocity, SimVec3.Zero, true, 0f, 0f);
+            SimVec3 offset = spawnOffset ?? SimVec3.Zero;
+            float pad = BallConfig.RadiusMeters + 0.08f;
+            SimVec3 spawnPos = new SimVec3(
+                SimVec3.ClampFloat(TeePosition.X + offset.X, Bounds.Min.X + pad, Bounds.Max.X - pad),
+                SimVec3.ClampFloat(Bounds.Min.Y + BallConfig.RadiusMeters + 0.9f + offset.Y, Bounds.Min.Y + BallConfig.RadiusMeters + 0.1f, Bounds.Max.Y - pad),
+                SimVec3.ClampFloat(TeePosition.Z + offset.Z, Bounds.Min.Z + pad, Bounds.Max.Z - pad));
+
+            if (!_ball.IsInFlight && !IsBallOutOfBounds)
+            {
+                _ball = new BallState(spawnPos, velocity, SimVec3.Zero, true, 0f, 0f);
+                HasPriorSetupKick = true;
+                MsSinceLastBounce = 0;
+                return;
+            }
+
+            if (_extraLiveBalls.Count >= MaxExtraLiveBalls)
+            {
+                _extraLiveBalls.RemoveAt(0);
+            }
+            _extraLiveBalls.Add(new ExtraLiveBall
+            {
+                Id = _nextExtraBallId++,
+                State = new BallState(spawnPos, velocity, SimVec3.Zero, true, 0f, 0f),
+                MsSinceLastBounce = 0,
+                LastKickId = 0,
+            });
             HasPriorSetupKick = true;
-            MsSinceLastBounce = 0;
+        }
+
+        public void ClearExtraLiveBalls()
+        {
+            _extraLiveBalls.Clear();
+        }
+
+        /// <summary>
+        /// Read-only proximity lookup across the primary ball and all extra live balls.
+        /// Uses the player's chest height (Y + 0.9m) to match PlayerMover.IsWithinComboKickRadius.
+        /// </summary>
+        public bool TryGetClosestLiveBallPosition(
+            SimVec3 playerPos,
+            float maxRadiusMeters,
+            out SimVec3 ballPos,
+            out bool isExtraBall,
+            out float distanceMeters)
+        {
+            ballPos = _ball.Position;
+            isExtraBall = false;
+            distanceMeters = float.MaxValue;
+            SimVec3 chest = new SimVec3(playerPos.X, playerPos.Y + 0.9f, playerPos.Z);
+            bool hasLimit = maxRadiusMeters > 0f;
+
+            if (_ball.IsInFlight && !IsBallOutOfBounds)
+            {
+                float d = SimVec3.Distance(chest, _ball.Position);
+                if (!hasLimit || d <= maxRadiusMeters)
+                {
+                    distanceMeters = d;
+                    ballPos = _ball.Position;
+                    isExtraBall = false;
+                }
+            }
+
+            for (int i = 0; i < _extraLiveBalls.Count; i++)
+            {
+                var ex = _extraLiveBalls[i];
+                if (!ex.State.IsInFlight) continue;
+                float d = SimVec3.Distance(chest, ex.State.Position);
+                if (d < distanceMeters && (!hasLimit || d <= maxRadiusMeters))
+                {
+                    distanceMeters = d;
+                    ballPos = ex.State.Position;
+                    isExtraBall = true;
+                }
+            }
+
+            return distanceMeters < float.MaxValue;
+        }
+
+        /// <summary>
+        /// Promotes whichever live bouncing ball is closest to the player (within maxRadiusMeters)
+        /// into the primary engaged <see cref="Ball"/> slot so kicks, skill checks, and aerial
+        /// combos target it seamlessly while other balls stay in flight.
+        /// </summary>
+        public bool TrySelectClosestLiveBall(SimVec3 playerPos, float maxRadiusMeters, out float distanceMeters)
+        {
+            distanceMeters = float.MaxValue;
+            SimVec3 chest = new SimVec3(playerPos.X, playerPos.Y + 0.9f, playerPos.Z);
+            bool hasLimit = maxRadiusMeters > 0f;
+
+            int bestExtraIdx = -1;
+            if (_ball.IsInFlight && !IsBallOutOfBounds)
+            {
+                float d = SimVec3.Distance(chest, _ball.Position);
+                if (!hasLimit || d <= maxRadiusMeters)
+                {
+                    distanceMeters = d;
+                }
+            }
+
+            for (int i = 0; i < _extraLiveBalls.Count; i++)
+            {
+                var ex = _extraLiveBalls[i];
+                if (!ex.State.IsInFlight) continue;
+                float d = SimVec3.Distance(chest, ex.State.Position);
+                if (d < distanceMeters && (!hasLimit || d <= maxRadiusMeters))
+                {
+                    distanceMeters = d;
+                    bestExtraIdx = i;
+                }
+            }
+
+            if (bestExtraIdx >= 0 && !IsBallOutOfBounds)
+            {
+                var target = _extraLiveBalls[bestExtraIdx];
+                if (_ball.IsInFlight)
+                {
+                    var previousPrimary = new ExtraLiveBall
+                    {
+                        Id = _nextExtraBallId++,
+                        State = _ball,
+                        MsSinceLastBounce = MsSinceLastBounce < 0 ? 0 : MsSinceLastBounce,
+                        LastKickId = _activeKickId,
+                        Modifiers = ActiveModifiers,
+                    };
+                    _extraLiveBalls[bestExtraIdx] = previousPrimary;
+                }
+                else
+                {
+                    _extraLiveBalls.RemoveAt(bestExtraIdx);
+                }
+
+                _ball = target.State;
+                MsSinceLastBounce = target.MsSinceLastBounce;
+                _activeKickId = target.LastKickId;
+                ActiveModifiers = target.Modifiers ?? new BallModifierPipeline();
+                HasPriorSetupKick = true;
+            }
+
+            return distanceMeters < float.MaxValue;
         }
 
         public void RecallBall()
@@ -512,7 +717,7 @@ namespace BallKick.SimCore.Simulation
             return points.ToArray();
         }
 
-        private bool ResolveRoomBounds(ref SimVec3 pos, ref SimVec3 vel, float dt, bool emitEvents)
+        private bool ResolveRoomBounds(ref SimVec3 pos, ref SimVec3 vel, float dt, bool emitEvents, bool allowOutOfBounds = true)
         {
             float r = BallConfig.RadiusMeters;
             var floorMat = Materials.Get(Bounds.FloorMaterialId);
@@ -594,7 +799,7 @@ namespace BallKick.SimCore.Simulation
             else if (pos.Z > Bounds.Max.Z - r)
             {
                 float impact = System.Math.Abs(vel.Z);
-                if (emitEvents && IsOpenFenceArena && pos.Y >= FenceTopHeightMeters && vel.Z > 0f)
+                if (emitEvents && allowOutOfBounds && IsOpenFenceArena && pos.Y >= FenceTopHeightMeters && vel.Z > 0f)
                 {
                     TriggerOutOfBounds("OVER THE FENCE! — I GOT IT!", pos, impact);
                     return false;
@@ -610,13 +815,13 @@ namespace BallKick.SimCore.Simulation
                         TotalCostCents += 45000;
                         Skill.AddXp(80);
                         Emit(SimEventType.WindowShattered, "lr_picture_window", pos, impact, ComboMultiplier, 45000, _activeKickId);
-                        if (impact >= 8.5f)
+                        if (allowOutOfBounds && impact >= 8.5f)
                         {
                             TriggerOutOfBounds("OUT THE WINDOW! — I GOT IT!", pos, impact);
                             return false;
                         }
                     }
-                    else if (WindowShattered)
+                    else if (WindowShattered && allowOutOfBounds)
                     {
                         TriggerOutOfBounds("OUT THE WINDOW! — I GOT IT!", pos, impact);
                         return false;
@@ -674,6 +879,11 @@ namespace BallKick.SimCore.Simulation
             if (RunState == RunState.Won || RunState == RunState.Lost)
             {
                 return;
+            }
+
+            if (_extraLiveBalls.Count > 0)
+            {
+                StepExtraLiveBalls(dt);
             }
 
             if (!_ball.IsInFlight)
@@ -813,6 +1023,134 @@ namespace BallKick.SimCore.Simulation
             if (outOfBounds || restSec >= BallConfig.RestRecallSeconds || flightSec >= BallConfig.MaxFlightRecallSeconds)
             {
                 RecallBall();
+            }
+        }
+
+        private void StepExtraLiveBalls(float dt)
+        {
+            float r = BallConfig.RadiusMeters;
+            float effectiveDrag = BallConfig.AirDrag;
+            float damageScale = SimVec3.ClampFloat(DamageScale, 0.25f, 2.0f);
+
+            for (int bi = _extraLiveBalls.Count - 1; bi >= 0; bi--)
+            {
+                var ex = _extraLiveBalls[bi];
+                if (!ex.State.IsInFlight)
+                {
+                    _extraLiveBalls.RemoveAt(bi);
+                    continue;
+                }
+
+                if (ex.MsSinceLastBounce >= 0)
+                {
+                    ex.MsSinceLastBounce += (int)System.Math.Round(dt * 1000f);
+                }
+
+                SimVec3 pos = ex.State.Position;
+                SimVec3 vel = ex.State.Velocity;
+                SimVec3 spin = ex.State.Spin;
+                float flightSec = ex.State.FlightSeconds + dt;
+                float restSec = ex.State.RestSeconds;
+                var mods = ex.Modifiers;
+                var modParams = mods.ComputeEffectiveParams(isSkillCheckOrSkinTriggered: mods.ActiveModifiers.Count > 0);
+                float ballDrag = effectiveDrag * (modParams.DragMultiplierPct / 100f);
+
+                SimVec3 accel = BallPhysicsModel.ComputeMagnusAcceleration(vel, spin, BallConfig);
+                accel = new SimVec3(accel.X, accel.Y - BallConfig.GravityMps2, accel.Z);
+                vel = (vel + (accel * dt)) * System.Math.Max(0f, 1f - (ballDrag * dt));
+                spin *= System.Math.Max(0f, 1f - (BallConfig.SpinDecay * dt));
+                pos += vel * dt;
+
+                // Bounce extra balls safely inside room bounds without triggering single-ball OOB lockout.
+                bool wasOob = IsBallOutOfBounds;
+                bool bouncedRoom = ResolveRoomBounds(ref pos, ref vel, dt, emitEvents: true, allowOutOfBounds: false);
+                if (bouncedRoom)
+                {
+                    ex.MsSinceLastBounce = 0;
+                    if (mods.ActiveModifiers.Count > 0 && mods.OnBounce())
+                    {
+                        TriggerExplosion(pos, modParams);
+                    }
+                }
+
+                // Prop collisions for extra balls (preserving active modifiers such as armor/explosive).
+                for (int i = 0; i < _definitions.Count; i++)
+                {
+                    if (_shattered[i]) continue;
+                    var prop = _definitions[i];
+                    SimVec3 min = prop.Center - prop.HalfExtents;
+                    SimVec3 max = prop.Center + prop.HalfExtents;
+                    SimVec3 closest = SimVec3.Clamp(pos, min, max);
+                    SimVec3 delta = pos - closest;
+                    float sqrDist = delta.SqrMagnitude;
+                    float effRadius = EnforceSkillProgression ? r * (Skill.HitboxScalePct / 100f) : r;
+                    if (sqrDist > effRadius * effRadius) continue;
+
+                    SimVec3 normal = sqrDist > 1e-6f ? delta / (float)System.Math.Sqrt(sqrDist) : ComputeFallbackNormal(pos, prop.Center);
+                    float impactSpeed = System.Math.Max(0f, -SimVec3.Dot(vel, normal));
+                    float totalSpeed = vel.Magnitude;
+                    var mat = Materials.Get(prop.MaterialId);
+                    float armorFactor = modParams.MassMultiplierPct > 100 ? (modParams.MassMultiplierPct / 130f) : 1.0f;
+                    float effectiveSpeed = totalSpeed * (modParams.KnockbackMultiplierPct / 100f) * damageScale;
+                    float baseBreakSpeed = prop.BreakSpeedMps ?? mat.ShatterSpeedMps;
+                    float breakSpeed = baseBreakSpeed / (armorFactor * damageScale);
+                    bool isBrittle = mat.Id == "glass" || mat.Id == "ceramic" || mat.Id == "porcelain" || mat.Id == "plastic";
+
+                    if (prop.IsBreakable && (totalSpeed >= breakSpeed || effectiveSpeed >= baseBreakSpeed * 1.15f))
+                    {
+                        BreakPropAtIndex(i, effectiveSpeed);
+                        bool pierced = mods.OnImpactEntity(isBrittle, ref vel, out _);
+                        if (!pierced)
+                        {
+                            if (mat.PassThroughOnShatter || modParams.MassMultiplierPct >= 180)
+                            {
+                                float retain = modParams.MassMultiplierPct >= 180 ? 0.86f : mat.ShatterSpeedRetention;
+                                vel *= retain;
+                            }
+                            else
+                            {
+                                vel = Reflect(vel, normal, mat.Restitution) * mat.ShatterSpeedRetention;
+                                pos = closest + (normal * (r + 0.01f));
+                            }
+                        }
+                        if (modParams.ExplosiveRadiusCm > 0 && !mods.FuseDetonated && mods.OnFuseExpire(out _, out _))
+                        {
+                            TriggerExplosion(prop.Center, modParams);
+                        }
+                    }
+                    else
+                    {
+                        pos = closest + (normal * (r + 0.005f));
+                        vel = Reflect(vel, normal, mat.Restitution);
+                        Emit(SimEventType.PropBounced, prop.PropId, closest, impactSpeed, ComboMultiplier, 0);
+                        if (modParams.ExplosiveRadiusCm > 0 && !mods.FuseDetonated && mods.OnFuseExpire(out _, out _))
+                        {
+                            TriggerExplosion(closest, modParams);
+                        }
+                    }
+                }
+
+                if (vel.Magnitude < BallConfig.RestSpeedThresholdMps && pos.Y <= Bounds.Min.Y + r + 0.06f)
+                {
+                    restSec += dt;
+                }
+                else
+                {
+                    restSec = 0f;
+                }
+
+                bool oob =
+                    pos.Y < Bounds.Min.Y - 2f || pos.Y > Bounds.Max.Y + (IsOpenFenceArena ? 12f : 4f) ||
+                    pos.X < Bounds.Min.X - 2f || pos.X > Bounds.Max.X + 2f ||
+                    pos.Z < Bounds.Min.Z - 2f || pos.Z > Bounds.Max.Z + 2f;
+
+                if (oob || restSec >= BallConfig.RestRecallSeconds || flightSec >= BallConfig.MaxFlightRecallSeconds || (!wasOob && IsBallOutOfBounds))
+                {
+                    _extraLiveBalls.RemoveAt(bi);
+                    continue;
+                }
+
+                ex.State = new BallState(pos, vel, spin, true, flightSec, restSec);
             }
         }
 

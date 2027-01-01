@@ -20,11 +20,16 @@ namespace BallKick.SimCore.Tests
             Assert.Equal(75, skill.HitboxScalePct);
             Assert.False(skill.IsSRank);
 
+            Assert.Equal(100, KickerSkillProgression.ProficientLevel);
+            Assert.Equal(125, KickerSkillProgression.SRankLevel);
+
             skill.SetLevelDirect(KickerSkillProgression.ProficientLevel);
             Assert.Equal(100, skill.MaxPowerPct);
             Assert.Equal(98, skill.AccuracyPct);
             Assert.Equal(100, skill.HitboxScalePct);
+            Assert.True(skill.IsPro);
             Assert.False(skill.IsSRank);
+            Assert.Equal("P", skill.RankCode);
 
             skill.SetLevelDirect(KickerSkillProgression.SRankLevel);
             Assert.Equal(110, skill.MaxPowerPct);
@@ -33,10 +38,17 @@ namespace BallKick.SimCore.Tests
             Assert.True(skill.IsSRank);
             Assert.Equal("S", skill.RankCode);
 
-            // S-Rank requires absurdly more XP than Lv 10 proficiency.
+            // Reset experience drops cleanly back to Lv 1 / 0 XP.
+            skill.Reset();
+            Assert.Equal(1, skill.Level);
+            Assert.Equal(0, skill.TotalXp);
+            Assert.Equal(68, skill.MaxPowerPct);
+            Assert.False(skill.IsPro);
+
+            // S-Rank requires substantially more XP than Lv 100 Pro.
             int profXp = KickerSkillProgression.XpRequiredForLevel(KickerSkillProgression.ProficientLevel);
             int sRankXp = KickerSkillProgression.XpRequiredForLevel(KickerSkillProgression.SRankLevel);
-            Assert.True(sRankXp > profXp * 15);
+            Assert.True(sRankXp > profXp * 5);
         }
 
         [Fact]

@@ -85,7 +85,7 @@ public sealed class KickChargeSkillCheckTests
 
         // Miss at tier 1 steps down to tier 0 plain kick (never eats the kick).
         sm.Begin(LiveBallTriggerReason.GroundSpeed, chaosEnabled: true, startTierIndex: 0);
-        sm.AdvanceMs(100); // outside 62..92% sweet spot
+        sm.AdvanceMs(100); // ~16% on 620ms ring, outside 35..78% sweet spot
         var miss = sm.Release(chaosEnabled: true);
         Assert.True(miss.WasSteppedDown);
         Assert.Equal(0, miss.TierId);
@@ -194,5 +194,10 @@ public sealed class KickChargeSkillCheckTests
         Assert.False(missHit);
         Assert.False(missCompleted);
         Assert.False(sm.IsActive);
+
+        // Verify Tier 1 sweet spot opens quickly (< 250ms) so air combos engage near jump apex.
+        var t1 = SkillCheckConfig.Default.Tiers[0];
+        int t1SweetOpenMs = (t1.RingCycleMs * t1.SweetSpotStartPct) / 100;
+        Assert.True(t1SweetOpenMs <= 250, $"Expected Tier 1 sweet spot to open <= 250ms, got {t1SweetOpenMs}ms");
     }
 }
