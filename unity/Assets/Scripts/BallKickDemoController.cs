@@ -1,14 +1,17 @@
 using System;
 using System.Collections.Generic;
 using BallKick.Game.Client.AI;
+using BallKick.Game.Client.Audio;
 using BallKick.Game.Client.Avatar;
 using BallKick.Game.Client.CameraRig;
 using BallKick.SimCore.Achievements;
 using BallKick.SimCore.AI;
+using BallKick.SimCore.Audio;
 using BallKick.SimCore.Commands;
 using BallKick.SimCore.Config;
 using BallKick.SimCore.Destruction;
 using BallKick.SimCore.DevTriggers;
+using BallKick.SimCore.Feedback;
 using BallKick.SimCore.Hazards;
 using BallKick.SimCore.Hub;
 using BallKick.SimCore.KickCharge;
@@ -82,6 +85,9 @@ namespace BallKick.Game
         public IStepBudgetProvider StepProvider { get; private set; }
         public StepBudgetLedger StepLedger { get; private set; }
         public CadenceChapterGovernor CadenceGovernor { get; private set; }
+        public AudioImpactController ImpactAudio { get; private set; }
+        public JuiceFeedbackController Juice { get; private set; }
+        private ProceduralAudioBackend _audioBackend;
         public KickerSkillProgression PlayerSkill { get; private set; } = new KickerSkillProgression();
         public bool UsingRealtimeTransport { get; private set; }
         public bool IsDevOverlayOpen { get; set; }
@@ -462,6 +468,10 @@ namespace BallKick.Game
             StepProvider = new DevicePedometerProvider();
             StepLedger = new StepBudgetLedger(StepLedgerConfig.Default);
             CadenceGovernor = new CadenceChapterGovernor();
+            _audioBackend = gameObject.AddComponent<ProceduralAudioBackend>();
+            _audioBackend.Initialize();
+            ImpactAudio = new AudioImpactController(_audioBackend);
+            Juice = new JuiceFeedbackController();
             TriggerBus = new RoomTriggerBus(Config);
             RegisterRoomTriggers();
             _followCam = new OverShoulderFollowCamera();
@@ -1817,6 +1827,12 @@ namespace BallKick.Game
             HandleGlobalHotkeys();
             ProcessInputSystemUiTouches();
             float simDt = Time.deltaTime * ActionSlowMoScale;
+            ImpactAudio?.AdvanceTime(Time.unscaledDeltaTime);
+            if (Juice != null)
+            {
+                Juice.ReduceMotion = ReduceMotion;
+                Juice.Step(Time.unscaledDeltaTime);
+            }
             if (CurrentScreen == AppScreen.Playing)
             {
                 HandleInput();
@@ -1944,7 +1960,12 @@ namespace BallKick.Game
                             string bType = ActiveModifierPreset == "armored" ? "heavy" : (ActiveModifierPreset == "explosive" ? "explosive" : "soccer");
                             bool knocked = Authority.TryHitKnees(bType, kickerPlayerId: "local_player");
                             RecordAchievementMetric("kneeShots", 1, isCumulativeDelta: true);
-                            if (knocked) SessionStats?.RecordAuthoritySubverted();
+                            if (knocked)
+                            {
+                                SessionStats?.RecordAuthoritySubverted();
+                                ImpactAudio?.TriggerImpact(AudioCueId.AuthorityBonk, 16f, priority: 4);
+                                Juice?.TriggerCustomTag(Authority.Position, "BONK!", isHighlight: true);
+                            }
                             ShowToast($"{Authority.Profile.DisplayName}: {Authority.LastPopup}");
                             if (knocked)
                             {
@@ -2029,6 +2050,9 @@ namespace BallKick.Game
             {
                 bool leveled = World.Skill.AddXp(hit.XpAwarded);
                 SessionStats?.RecordTargetHit(hit.IsBullseye);
+                ImpactAudio?.TriggerImpact(hit.IsBullseye ? AudioCueId.TargetBullseye : AudioCueId.TargetHit, hit.IsBullseye ? 20f : 14f, priority: 3);
+                if (leveled) ImpactAudio?.TriggerImpact(AudioCueId.LevelUp, 22f, priority: 4);
+                Juice?.TriggerCustomTag(hit.HitPosition, hit.IsBullseye ? $"BULLSEYE +{hit.XpAwarded} XP" : $"+{hit.XpAwarded} XP", hit.IsBullseye);
                 SpawnShatterBurst(ToUnity(hit.HitPosition), hit.IsBullseye ? Palette.HudAccentGold : Palette.HudSuccessGreen, 0, hit.IsBullseye ? 16 : 9);
                 _shakeTrauma = ReduceMotion ? 0f : Mathf.Min(1f, _shakeTrauma + (hit.IsBullseye ? 0.35f : 0.16f));
                 string tag = hit.IsBullseye ? "BULLSEYE!" : "TARGET HIT!";
@@ -2682,6 +2706,7 @@ namespace BallKick.Game
                     case SimEventType.KickLaunched:
                         _currentChainDepth = 0;
                         SessionStats?.RecordKick();
+                        ImpactAudio?.TriggerImpact(AudioCueId.KickLaunch, ev.ImpactSpeedMps, priority: 3);
                         if (CurrentPlayMode == GamePlayMode.TargetPractice && TargetPractice != null)
                         {
                             TargetPractice.RecordShotLaunched((int)(ev.KickId & 0x7FFFFFFF));
@@ -2692,6 +2717,7 @@ namespace BallKick.Game
                         break;
                     case SimEventType.WallBounce:
                     case SimEventType.PropBounced:
+                        ImpactAudio?.TriggerImpact(ev.ImpactSpeedMps >= 10f ? AudioCueId.BounceHard : AudioCueId.BounceSoft, ev.ImpactSpeedMps, priority: 1);
                         _shakeTrauma = ReduceMotion ? 0f : Mathf.Max(_shakeTrauma, Mathf.Clamp01(ev.ImpactSpeedMps / 22f) * 0.35f);
                         if (MagicEightBallEquipped && EightBallWear != null && !EightBallWear.BurstFired)
                         {
@@ -2721,6 +2747,8 @@ namespace BallKick.Game
                         }
                         break;
                     case SimEventType.ExplosionDetonated:
+                        ImpactAudio?.TriggerImpact(AudioCueId.Explosion, 24f, priority: 5);
+                        Juice?.TriggerCustomTag(ev.Position, "BOOM!", isHighlight: true);
                         TriggerShockwaveVisual(ToUnity(ev.Position), ev.ImpactSpeedMps);
                         SpawnShatterBurst(ToUnity(ev.Position), Palette.ConeOrange, 0, 14);
                         if (CurrentRoom != null && CurrentRoom.Theme == "backyard")
@@ -2759,7 +2787,10 @@ namespace BallKick.Game
                                     ShowToast("SILENCE THE BLOCK! +Bonus");
                                 }
                                 float mult = Mathf.Min(5f, 1f + breakEv.ChainDepth * 0.5f);
-                                ShowToast($"{label} ({HudFormatter.FormatMultiplier(mult)}) +{HudFormatter.FormatCurrencyUsd(baseCents / 100f * mult)}");
+                                int dmgShown = Mathf.RoundToInt(baseCents / 100f * mult);
+                                ImpactAudio?.TriggerMaterialShatter(matId, ev.ImpactSpeedMps);
+                                Juice?.TriggerDamageFeedback(ev.Position, dmgShown, isHighlight: breakEv.ChainDepth >= 2, HapticStrength.Medium);
+                                ShowToast($"{label} ({HudFormatter.FormatMultiplier(mult)}) +{HudFormatter.FormatCurrencyUsd(dmgShown)}");
                             }
                         }
                         float extraArmoredHitstop = ActiveModifierPreset == "armored" ? 0.025f : 0f;
@@ -2795,6 +2826,8 @@ namespace BallKick.Game
                         break;
                     case SimEventType.WindowShattered:
                         SessionStats?.RecordWindowShattered(Mathf.Max(0, ev.CostDeltaCents > 0 ? ev.CostDeltaCents / 100 : 450));
+                        ImpactAudio?.TriggerImpact(AudioCueId.WindowShatter, 22f, priority: 5);
+                        Juice?.TriggerDamageFeedback(ev.Position, Mathf.Max(0, ev.CostDeltaCents > 0 ? ev.CostDeltaCents / 100 : 450), isHighlight: true, HapticStrength.Heavy);
                         if (_backWindowGlassGo != null) _backWindowGlassGo.SetActive(false);
                         if (_backWindowOpenGo != null) _backWindowOpenGo.SetActive(true);
                         Ledger.RecordBreak(new PropBreakEvent(
@@ -3760,6 +3793,31 @@ namespace BallKick.Game
                 _headerStyle.normal.textColor = prevT;
             }
 
+            // Floating +$ damage & highlight tags (non-blocking, honors ReduceMotion).
+            if (Juice != null && _cam != null)
+            {
+                for (int ti = 0; ti < JuiceFeedbackController.MaxFloatingTags; ti++)
+                {
+                    var tag = Juice.GetTag(ti);
+                    if (!tag.Active) continue;
+                    Vector3 sp = _cam.WorldToScreenPoint(ToUnity(tag.WorldPosition));
+                    if (sp.z <= 0.1f) continue;
+                    float gx = (sp.x / uiScale) - 60f;
+                    float gy = ((Screen.height - sp.y) / uiScale) - 14f;
+                    float alpha = Mathf.Clamp01(1f - tag.NormalizedLife);
+                    Color prev = _headerStyle.normal.textColor;
+                    Color c = tag.IsHighlight ? Palette.HudAccentGold : Palette.HudSuccessGreen;
+                    c.a = alpha;
+                    _headerStyle.normal.textColor = c;
+                    GUI.Label(new Rect(gx, gy, 120f, 24f), tag.Label, _headerStyle);
+                    _headerStyle.normal.textColor = prev;
+                }
+                if (!ReduceMotion && Juice.FlashAlpha > 0.005f)
+                {
+                    DrawRect(new Rect(0, 0, vw, vh), new Color(1f, 0.94f, 0.72f, Juice.FlashAlpha));
+                }
+            }
+
             // Screen-space target reticles on Authority Figure knees (Warn/Chase) and live remote players.
             if (CurrentScreen == AppScreen.Playing && _cam != null)
             {
@@ -3969,7 +4027,7 @@ namespace BallKick.Game
         {
             DrawRect(new Rect(0, 0, vw, vh), new Color(0.06f, 0.05f, 0.04f, 0.62f));
             float mw = 520f;
-            float mh = 456f;
+            float mh = 568f;
             float mx = (vw - mw) * 0.5f;
             float my = (vh - mh) * 0.5f;
             DrawRect(new Rect(mx - 3, my - 3, mw + 6, mh + 6), Palette.HudAccentGold);
@@ -4024,9 +4082,30 @@ namespace BallKick.Game
                 int curLv = PlayerSkill != null ? PlayerSkill.Level : 1;
                 int curXp = PlayerSkill != null ? PlayerSkill.TotalXp : 0;
                 UiButton(new Rect(mx + 42, my + 358, mw - 84, 30), $"Reset Experience Level (Lv {curLv} • {curXp:N0} XP → Lv 1)", _buttonStyle, ResetSkillExperience);
+
+                if (ImpactAudio != null)
+                {
+                    GUI.Label(new Rect(mx + 42, my + 398, 175, 22), $"Master Audio: {ImpactAudio.MasterVolumePct}%", _receiptStyle);
+                    int nextMaster = Mathf.RoundToInt(GUI.HorizontalSlider(new Rect(mx + 224, my + 403, mw - 266, 18), ImpactAudio.MasterVolumePct, 0, 100));
+                    if (nextMaster != ImpactAudio.MasterVolumePct) ImpactAudio.SetVolumePct(AudioBus.Master, nextMaster);
+
+                    GUI.Label(new Rect(mx + 42, my + 424, 175, 22), $"SFX Volume: {ImpactAudio.SfxVolumePct}%", _receiptStyle);
+                    int nextSfx = Mathf.RoundToInt(GUI.HorizontalSlider(new Rect(mx + 224, my + 429, mw - 266, 18), ImpactAudio.SfxVolumePct, 0, 100));
+                    if (nextSfx != ImpactAudio.SfxVolumePct) ImpactAudio.SetVolumePct(AudioBus.Sfx, nextSfx);
+
+                    GUI.Label(new Rect(mx + 42, my + 450, 175, 22), $"Ambience: {ImpactAudio.AmbienceVolumePct}%", _receiptStyle);
+                    int nextAmb = Mathf.RoundToInt(GUI.HorizontalSlider(new Rect(mx + 224, my + 455, mw - 266, 18), ImpactAudio.AmbienceVolumePct, 0, 100));
+                    if (nextAmb != ImpactAudio.AmbienceVolumePct) ImpactAudio.SetVolumePct(AudioBus.Ambience, nextAmb);
+
+                    UiButton(new Rect(mx + 42, my + 478, (mw - 92) * 0.5f, 28), ImpactAudio.IsMuted ? "Audio: MUTED" : "Audio: ON", _buttonStyle, () => ImpactAudio.SetMuted(!ImpactAudio.IsMuted));
+                    if (Juice != null)
+                    {
+                        UiButton(new Rect(mx + 50 + (mw - 92) * 0.5f, my + 478, (mw - 92) * 0.5f, 28), Juice.HapticsEnabled ? "Haptics: ON" : "Haptics: OFF", _buttonStyle, () => Juice.HapticsEnabled = !Juice.HapticsEnabled);
+                    }
+                }
             }
 
-            UiButton(new Rect(mx + 42, my + 402, mw - 84, 36), "Back", _buttonStyle, () => CurrentScreen = _settingsReturnScreen);
+            UiButton(new Rect(mx + 42, my + 516, mw - 84, 36), "Back", _buttonStyle, () => CurrentScreen = _settingsReturnScreen);
         }
     }
 }
