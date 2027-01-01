@@ -23,6 +23,7 @@ using BallKick.SimCore.Random;
 using BallKick.SimCore.Scoring;
 using BallKick.SimCore.Simulation;
 using BallKick.SimCore.Skins;
+using BallKick.SimCore.Steps;
 using BallKick.SimCore.Trials;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -78,6 +79,9 @@ namespace BallKick.Game
         public KickerStatsTracker SessionStats { get; private set; } = new KickerStatsTracker();
         public HubApiService HubApi { get; private set; }
         private OfflineMockHubApiTransport _hubMockTransport;
+        public IStepBudgetProvider StepProvider { get; private set; }
+        public StepBudgetLedger StepLedger { get; private set; }
+        public CadenceChapterGovernor CadenceGovernor { get; private set; }
         public KickerSkillProgression PlayerSkill { get; private set; } = new KickerSkillProgression();
         public bool UsingRealtimeTransport { get; private set; }
         public bool IsDevOverlayOpen { get; set; }
@@ -455,6 +459,9 @@ namespace BallKick.Game
             SharedSession.JoinRoom(WindowController.WindowId);
             _hubMockTransport = new OfflineMockHubApiTransport();
             HubApi = new HubApiService(_hubMockTransport);
+            StepProvider = new DevicePedometerProvider();
+            StepLedger = new StepBudgetLedger(StepLedgerConfig.Default);
+            CadenceGovernor = new CadenceChapterGovernor();
             TriggerBus = new RoomTriggerBus(Config);
             RegisterRoomTriggers();
             _followCam = new OverShoulderFollowCamera();
@@ -3643,9 +3650,9 @@ namespace BallKick.Game
             if (IsDevOverlayOpen && TriggerBus != null && WindowController != null && SharedStructure != null)
             {
                 float dw = 320f;
-                float dh = 544f;
+                float dh = 592f;
                 float dx = vw - dw - 16f;
-                float dy = 166f;
+                float dy = 110f;
                 DrawRect(new Rect(dx - 2, dy - 2, dw + 4, dh + 4), Palette.HudAccentGold);
                 DrawRect(new Rect(dx, dy, dw, dh), new Color(0.07f, 0.07f, 0.08f, 0.96f));
                 GUI.Label(new Rect(dx + 10, dy + 6, dw - 20, 20), "DEV OVERLAY (` / F1) — SANDBOX TRIGGERS", _headerStyle);
@@ -3693,8 +3700,50 @@ namespace BallKick.Game
                     string hubMode = HubApi.IsLiveTransport ? "LIVE" : "MOCK";
                     GUI.Label(new Rect(dx + 10, dy + 464, dw - 20, 18), $"Hub Sync: {HubApi.SubmittedCount} sent • Q:{HubApi.TotalQueuedCount} • Rej:{HubApi.RejectedCount} [{hubMode}]", _receiptStyle);
                 }
-                UiButton(new Rect(dx + 10, dy + 488, 146, 22), "Reset Stats", _buttonStyle, () => { SessionStats?.Reset(); ShowToast("Session stats cleared"); });
-                UiButton(new Rect(dx + 162, dy + 488, 148, 22), "Close Overlay (` / F1)", _buttonStyle, () => IsDevOverlayOpen = false);
+                if (StepLedger != null && StepProvider != null)
+                {
+                    string capTag = (CadenceGovernor != null && CadenceGovernor.IsChapterBoundaryReached) ? " • REST" : "";
+                    GUI.Label(new Rect(dx + 10, dy + 484, dw - 20, 18), $"Steps [{StepProvider.SourceName}]: {StepLedger.AvailableSteps} avail • Life {StepLedger.LifetimeSteps}{capTag}", _receiptStyle);
+                    UiButton(new Rect(dx + 10, dy + 506, 72, 22), "+500 Step", _buttonStyle, () =>
+                    {
+                        if (StepProvider is MockStepProvider mp) mp.AddSteps(500);
+                        else { var m = new MockStepProvider(); m.SetSteps(StepLedger.ReportedSteps + 500, StepLedger.Revision + 1); StepProvider = m; }
+                        StepLedger.SyncFromReading(StepProvider.ReadDailySteps(StepLedger.DailyBucketKey));
+                        RecordAchievementMetric("lifetimeSteps", StepLedger.LifetimeSteps, isCumulativeDelta: false);
+                        CadenceGovernor?.Evaluate(StepLedger, Mathf.RoundToInt(Ledger != null ? Ledger.TotalDamageUsd : 0f), World.GetShatteredCount(), Ledger != null ? Ledger.LineItems.Count : 0, out _);
+                        Config?.MarkTuningDirty();
+                    });
+                    UiButton(new Rect(dx + 86, dy + 506, 72, 22), "Spend 500", _buttonStyle, () =>
+                    {
+                        StepLedger.TrySpendSteps(500, out _);
+                        var ev = CadenceGovernor != null ? CadenceGovernor.Evaluate(StepLedger, Mathf.RoundToInt(Ledger != null ? Ledger.TotalDamageUsd : 0f), World.GetShatteredCount(), Ledger != null ? Ledger.LineItems.Count : 0, out _) : CadenceChapterEventKind.None;
+                        if (ev == CadenceChapterEventKind.ChapterBoundaryReached)
+                        {
+                            ShowToast("Chapter complete — Room Trials remain free!");
+                        }
+                        Config?.MarkTuningDirty();
+                    });
+                    UiButton(new Rect(dx + 162, dy + 506, 72, 22), "Exhaust", _buttonStyle, () =>
+                    {
+                        StepLedger.TrySpendSteps(StepLedger.AvailableSteps, out _);
+                        var ev = CadenceGovernor != null ? CadenceGovernor.Evaluate(StepLedger, Mathf.RoundToInt(Ledger != null ? Ledger.TotalDamageUsd : 0f), World.GetShatteredCount(), Ledger != null ? Ledger.LineItems.Count : 0, out _) : CadenceChapterEventKind.None;
+                        if (ev == CadenceChapterEventKind.ChapterBoundaryReached)
+                        {
+                            ShowToast("Chapter complete — Room Trials remain free!");
+                        }
+                        Config?.MarkTuningDirty();
+                    });
+                    UiButton(new Rect(dx + 238, dy + 506, 72, 22), "Swap Src", _buttonStyle, () =>
+                    {
+                        StepProvider = StepProvider.Kind == StepProviderKind.DevicePedometer
+                            ? (IStepBudgetProvider)new HealthOsSyncProvider()
+                            : (StepProvider.Kind == StepProviderKind.HealthOsOptIn ? new MockStepProvider() : new DevicePedometerProvider());
+                        ShowToast($"Step source: {StepProvider.SourceName}");
+                        Config?.MarkTuningDirty();
+                    });
+                }
+                UiButton(new Rect(dx + 10, dy + 538, 146, 22), "Reset Stats", _buttonStyle, () => { SessionStats?.Reset(); ShowToast("Session stats cleared"); });
+                UiButton(new Rect(dx + 162, dy + 538, 148, 22), "Close Overlay (` / F1)", _buttonStyle, () => IsDevOverlayOpen = false);
             }
 
             // Achievement unlocked banner (server-verified @digitalcanopy/achievements catalog).
