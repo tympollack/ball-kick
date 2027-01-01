@@ -281,10 +281,28 @@ namespace BallKick.Game.Client.AI
 
         private Material CreateMat(string name, Color color, Shader shader, bool transparent = false)
         {
-            var mat = new Material(shader) { name = name };
+            Material template = transparent ? Resources.Load<Material>("BallKickLitTransparent") : Resources.Load<Material>("BallKickLit");
+            Shader resolved = shader ?? template?.shader
+                ?? Shader.Find("Universal Render Pipeline/Lit")
+                ?? Shader.Find("Standard")
+                ?? Shader.Find("Legacy Shaders/Diffuse")
+                ?? Shader.Find("Sprites/Default");
+            var mat = template != null
+                ? new Material(template) { name = name }
+                : new Material(resolved) { name = name };
             if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", color);
             if (mat.HasProperty("_Color")) mat.SetColor("_Color", color);
-            if (transparent && mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
+            if (transparent)
+            {
+                if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
+                if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 0f);
+                if (mat.HasProperty("_ZWrite")) mat.SetFloat("_ZWrite", 0f);
+                mat.SetOverrideTag("RenderType", "Transparent");
+                mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+                mat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+                mat.renderQueue = (int)RenderQueue.Transparent;
+                mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            }
             _ownedMats.Add(mat);
             return mat;
         }
