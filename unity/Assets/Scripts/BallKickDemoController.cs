@@ -10,6 +10,7 @@ using BallKick.SimCore.Config;
 using BallKick.SimCore.Destruction;
 using BallKick.SimCore.DevTriggers;
 using BallKick.SimCore.Hazards;
+using BallKick.SimCore.Hub;
 using BallKick.SimCore.KickCharge;
 using BallKick.SimCore.Landscapes;
 using BallKick.SimCore.Levels;
@@ -75,6 +76,8 @@ namespace BallKick.Game
         public AuthorityTierGagSystem TierGags { get; private set; }
         public TargetPracticeController TargetPractice { get; private set; } = new TargetPracticeController();
         public KickerStatsTracker SessionStats { get; private set; } = new KickerStatsTracker();
+        public HubApiService HubApi { get; private set; }
+        private OfflineMockHubApiTransport _hubMockTransport;
         public KickerSkillProgression PlayerSkill { get; private set; } = new KickerSkillProgression();
         public bool UsingRealtimeTransport { get; private set; }
         public bool IsDevOverlayOpen { get; set; }
@@ -450,6 +453,8 @@ namespace BallKick.Game
             }
             SharedSession = new SharedRoomSessionController("local_player", "You", Presence, _localTransport);
             SharedSession.JoinRoom(WindowController.WindowId);
+            _hubMockTransport = new OfflineMockHubApiTransport();
+            HubApi = new HubApiService(_hubMockTransport);
             TriggerBus = new RoomTriggerBus(Config);
             RegisterRoomTriggers();
             _followCam = new OverShoulderFollowCamera();
@@ -2831,6 +2836,7 @@ namespace BallKick.Game
                         }
                         Trial.CompleteCleared(World.RoundDurationSeconds - World.TimeRemainingSeconds, Ledger.TotalDamageUsd);
                         Progression.RecordRoomClear(Trial.Medal != ParMedal.None);
+                        SubmitCompletedRunToHub();
                         Trial.OpenSummary();
                         ShowToast($"CLEARED! Medal: {Trial.Medal}");
                         break;
@@ -2850,11 +2856,53 @@ namespace BallKick.Game
                                 _runDailyBucketKey), runDirty);
                         }
                         Trial.CompleteFailed(Ledger.TotalDamageUsd);
+                        SubmitCompletedRunToHub();
                         Trial.OpenSummary();
                         ShowToast(_selectedMode == TrialMode.MaxDamageIn60s ? $"TIME! ${Ledger.TotalDamageUsd:N0}" : "TIME UP — Press R");
                         break;
                 }
             }
+        }
+
+        private void SubmitCompletedRunToHub()
+        {
+            if (HubApi == null || World == null || CurrentRoom == null) return;
+            string mode = CurrentPlayMode == GamePlayMode.DailyEvent ? HubRunModes.DailyEvent
+                : (CurrentPlayMode == GamePlayMode.OpenPlay ? HubRunModes.OpenPlay
+                : (CurrentPlayMode == GamePlayMode.TargetPractice ? HubRunModes.TargetPractice : HubRunModes.TimeTrial));
+            string stageId = CurrentRoom.Theme == "backyard" ? "yard"
+                : (CurrentRoom.Theme == "garage" ? "culdesac" : "den");
+            bool runDirty = _sessionSkillTaintedByDev || _runWasEverTuningDirty || (Config != null && Config.IsTuningDirty);
+            int catalogCeilingUsd = 0;
+            for (int i = 0; i < CurrentRoom.Props.Count; i++)
+            {
+                if (CurrentRoom.Props[i].IsBreakable)
+                {
+                    catalogCeilingUsd += Math.Max(0, CurrentRoom.Props[i].ReplacementCostCents / 100);
+                }
+            }
+            // Account for max combo multiplier & surface/window collateral without disabling sanity bounds.
+            int ceiling = Math.Min(HubSubmissionValidator.MaxDamageUsd, Math.Max(2000, catalogCeilingUsd * 5 + 2500));
+            var submission = new HubRunSubmission(
+                runId: _activeRunId,
+                userId: SharedSession != null ? SharedSession.LocalClientId : "local_player",
+                mode: mode,
+                stageId: stageId,
+                damageUsd: Mathf.RoundToInt(Ledger != null ? Ledger.TotalDamageUsd : 0f),
+                propsBroken: World.GetShatteredCount(),
+                wallsBreached: 0,
+                aerialCombos: SessionStats != null ? SessionStats.AerialCombos : 0,
+                kneeShots: SessionStats != null ? SessionStats.AuthoritySubverted : 0,
+                bestComboMultiplier: Mathf.Max(1, World.PeakComboMultiplier),
+                smackTierMax: 0,
+                eightBallFortunes: 0,
+                durationMs: Mathf.RoundToInt((World.RoundDurationSeconds - World.TimeRemainingSeconds) * 1000f),
+                seed: CurrentRoom.Seed,
+                skinId: MagicEightBallEquipped ? "eight_ball" : "classic_soccer",
+                isTuningDirty: runDirty,
+                chaosEnabled: ChaosEnabled,
+                dailyBucketKey: CurrentPlayMode == GamePlayMode.DailyEvent ? _runDailyBucketKey : (int?)null);
+            HubApi.SubmitRun(submission, maxRoomDamageCeilingUsd: ceiling);
         }
 
         private Color ColorForProp(string propId)
@@ -3595,7 +3643,7 @@ namespace BallKick.Game
             if (IsDevOverlayOpen && TriggerBus != null && WindowController != null && SharedStructure != null)
             {
                 float dw = 320f;
-                float dh = 524f;
+                float dh = 544f;
                 float dx = vw - dw - 16f;
                 float dy = 166f;
                 DrawRect(new Rect(dx - 2, dy - 2, dw + 4, dh + 4), Palette.HudAccentGold);
@@ -3640,8 +3688,13 @@ namespace BallKick.Game
                     GUI.Label(new Rect(dx + 10, dy + 420, dw - 20, 18), $"Targets: {SessionStats.TargetHits} ({SessionStats.TargetBullseyes} ★) • Dmg: ${SessionStats.TotalDamageUsd:N0}", _receiptStyle);
                 }
                 GUI.Label(new Rect(dx + 10, dy + 444, dw - 20, 18), $"Triggers fired: {TriggerBus.Log.Count} • Dirty: {(Config != null && Config.IsTuningDirty)}", _receiptStyle);
-                UiButton(new Rect(dx + 10, dy + 466, 146, 22), "Reset Stats", _buttonStyle, () => { SessionStats?.Reset(); ShowToast("Session stats cleared"); });
-                UiButton(new Rect(dx + 162, dy + 466, 148, 22), "Close Overlay (` / F1)", _buttonStyle, () => IsDevOverlayOpen = false);
+                if (HubApi != null)
+                {
+                    string hubMode = HubApi.IsLiveTransport ? "LIVE" : "MOCK";
+                    GUI.Label(new Rect(dx + 10, dy + 464, dw - 20, 18), $"Hub Sync: {HubApi.SubmittedCount} sent • Q:{HubApi.TotalQueuedCount} • Rej:{HubApi.RejectedCount} [{hubMode}]", _receiptStyle);
+                }
+                UiButton(new Rect(dx + 10, dy + 488, 146, 22), "Reset Stats", _buttonStyle, () => { SessionStats?.Reset(); ShowToast("Session stats cleared"); });
+                UiButton(new Rect(dx + 162, dy + 488, 148, 22), "Close Overlay (` / F1)", _buttonStyle, () => IsDevOverlayOpen = false);
             }
 
             // Achievement unlocked banner (server-verified @digitalcanopy/achievements catalog).
