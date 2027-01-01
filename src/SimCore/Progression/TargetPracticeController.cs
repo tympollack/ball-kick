@@ -55,11 +55,13 @@ namespace BallKick.SimCore.Progression
 
         private readonly List<PracticeTarget> _targets = new List<PracticeTarget>(TargetCount);
         private int _nextTargetId = 1;
-        private int _lastHitKickId = -1;
+        private int _lastLaunchKickId = -1;
+        private int _lastScoredKickId = -1;
         private bool _currentShotScored;
 
         public IReadOnlyList<PracticeTarget> Targets => _targets;
         public int Hits { get; private set; }
+        public int ExtraBounceHits { get; private set; }
         public int Bullseyes { get; private set; }
         public int ShotsTaken { get; private set; }
         public int CurrentStreak { get; private set; }
@@ -67,15 +69,17 @@ namespace BallKick.SimCore.Progression
         public int TotalPracticeXp { get; private set; }
         public int LastXpAwarded { get; private set; }
 
-        public int HitAccuracyPct => ShotsTaken <= 0 ? 0 : (Hits * 100) / ShotsTaken;
+        public int HitAccuracyPct => ShotsTaken <= 0 ? 0 : System.Math.Min(100, (Hits * 100) / ShotsTaken);
 
         public void Reset(RoomBounds bounds, IDeterministicRng rng)
         {
             _targets.Clear();
             _nextTargetId = 1;
-            _lastHitKickId = -1;
+            _lastLaunchKickId = -1;
+            _lastScoredKickId = -1;
             _currentShotScored = false;
             Hits = 0;
+            ExtraBounceHits = 0;
             Bullseyes = 0;
             ShotsTaken = 0;
             CurrentStreak = 0;
@@ -100,14 +104,14 @@ namespace BallKick.SimCore.Progression
 
         public void RecordShotLaunched(int kickId)
         {
-            if (kickId == _lastHitKickId) return;
+            if (kickId == _lastLaunchKickId) return;
             if (ShotsTaken > 0 && !_currentShotScored)
             {
                 CurrentStreak = 0;
             }
             ShotsTaken++;
             _currentShotScored = false;
-            _lastHitKickId = kickId;
+            _lastLaunchKickId = kickId;
         }
 
         public bool TryCheckBallHit(
@@ -115,6 +119,17 @@ namespace BallKick.SimCore.Progression
             float ballRadiusMeters,
             RoomBounds bounds,
             IDeterministicRng rng,
+            out TargetHitResult hit)
+        {
+            return TryCheckBallHit(ballPos, ballRadiusMeters, bounds, rng, _lastLaunchKickId, out hit);
+        }
+
+        public bool TryCheckBallHit(
+            SimVec3 ballPos,
+            float ballRadiusMeters,
+            RoomBounds bounds,
+            IDeterministicRng rng,
+            int kickId,
             out TargetHitResult hit)
         {
             hit = default;
@@ -128,15 +143,29 @@ namespace BallKick.SimCore.Progression
                 }
 
                 bool isBullseye = dist <= (t.BullseyeRadiusMeters + (ballRadiusMeters * 0.4f));
-                Hits++;
-                if (isBullseye) Bullseyes++;
-                CurrentStreak++;
-                if (CurrentStreak > BestStreak) BestStreak = CurrentStreak;
-                _currentShotScored = true;
+                bool countsAsShotHit = kickId > 0 && !_currentShotScored && kickId != _lastScoredKickId;
+                int xp;
+                if (countsAsShotHit)
+                {
+                    Hits++;
+                    if (isBullseye) Bullseyes++;
+                    CurrentStreak++;
+                    if (CurrentStreak > BestStreak) BestStreak = CurrentStreak;
+                    _currentShotScored = true;
+                    _lastScoredKickId = kickId;
 
-                int streakBonus = (CurrentStreak - 1) * StreakStepXp;
-                if (streakBonus > MaxStreakBonusXp) streakBonus = MaxStreakBonusXp;
-                int xp = BaseHitXp + (isBullseye ? BullseyeBonusXp : 0) + streakBonus;
+                    int streakBonus = (CurrentStreak - 1) * StreakStepXp;
+                    if (streakBonus > MaxStreakBonusXp) streakBonus = MaxStreakBonusXp;
+                    xp = BaseHitXp + (isBullseye ? BullseyeBonusXp : 0) + streakBonus;
+                }
+                else
+                {
+                    // Extra bank-shot or unregistered spawned-ball hit: reward bonus XP without
+                    // inflating streak or pushing HitAccuracyPct above 100%.
+                    ExtraBounceHits++;
+                    xp = BaseHitXp / 2;
+                }
+
                 TotalPracticeXp += xp;
                 LastXpAwarded = xp;
 

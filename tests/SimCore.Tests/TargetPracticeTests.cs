@@ -44,11 +44,27 @@ namespace BallKick.SimCore.Tests
 
             // Shot 3: miss breaks streak and lowers accuracy pct.
             tp.RecordShotLaunched(3);
-            Assert.False(tp.TryCheckBallHit(new SimVec3(0f, 0.18f, -1.0f), 0.18f, bounds, rng, out _));
+            Assert.False(tp.TryCheckBallHit(new SimVec3(0f, 0.18f, -1.0f), 0.18f, bounds, rng, 3, out _));
             tp.RecordShotLaunched(4);
             Assert.Equal(0, tp.CurrentStreak);
             Assert.Equal(2, tp.BestStreak);
             Assert.Equal(50, tp.HitAccuracyPct);
+
+            // Shot 4: first hit counts normally; second bank-shot hit on same kickId awards bonus XP
+            // without extending streak or exceeding 100% accuracy.
+            var t4a = tp.Targets[0];
+            Assert.True(tp.TryCheckBallHit(t4a.Center, 0.18f, bounds, rng, 4, out var hit4a));
+            Assert.True(hit4a.IsBullseye);
+            Assert.Equal(3, tp.Hits);
+            Assert.Equal(1, tp.CurrentStreak);
+
+            var t4b = tp.Targets[1];
+            Assert.True(tp.TryCheckBallHit(t4b.Center, 0.18f, bounds, rng, 4, out var hit4b));
+            Assert.Equal(TargetPracticeController.BaseHitXp / 2, hit4b.XpAwarded);
+            Assert.Equal(3, tp.Hits); // unchanged!
+            Assert.Equal(1, tp.ExtraBounceHits);
+            Assert.Equal(1, tp.CurrentStreak); // unchanged!
+            Assert.InRange(tp.HitAccuracyPct, 0, 100);
         }
     }
 }

@@ -2,6 +2,7 @@ using System;
 using BallKick.SimCore.Commands;
 using BallKick.SimCore.Config;
 using BallKick.SimCore.Math;
+using BallKick.SimCore.Modifiers;
 using BallKick.SimCore.Movement;
 using BallKick.SimCore.Simulation;
 using Xunit;
@@ -104,5 +105,34 @@ public sealed class JumpComboTests
         w.Reset();
         Assert.Equal(0, w.ExtraLiveBallCount);
         Assert.Equal(0, w.ActiveLiveBallCount);
+    }
+
+    [Fact]
+    public void GroundedLiveBallKickStrikesInPlaceAndSwappingPreservesModifiers()
+    {
+        var w = SimulationWorld.CreateLivingRoomDemo();
+        w.SpawnLiveBouncingBall(new SimVec3(0f, 0.5f, 0.5f), new SimVec3(-1.2f, 0.2f, 1.5f));
+        w.ActiveModifiers.AddModifier(BallModifierConfig.CreateExplosiveRelease());
+        Assert.Single(w.ActiveModifiers.ActiveModifiers);
+
+        // Spawn a second plain ball near the player.
+        w.SpawnLiveBouncingBall(new SimVec3(0f, 0.5f, 0.5f), new SimVec3(1.1f, 0.2f, 1.2f));
+        Assert.Equal(2, w.ActiveLiveBallCount);
+
+        // Swap to the closer second ball; explosive modifier stays attached to the first ball in ExtraLiveBalls.
+        Assert.True(w.TrySelectClosestLiveBall(new SimVec3(1.1f, 0f, 1.2f), maxRadiusMeters: 2.6f, out _));
+        Assert.Empty(w.ActiveModifiers.ActiveModifiers);
+        Assert.Single(w.GetExtraLiveBallModifiers(0).ActiveModifiers);
+
+        // Grounded ApplyLiveBallKick hits in place without warping to tee or granting aerial combo multiplier.
+        SimVec3 livePos = w.Ball.Position;
+        Assert.True(w.ApplyLiveBallKick(new KickCommand(new SimVec3(0f, 0.1f, 1f), 0.8f, SimVec3.Zero, 100, 99)));
+        Assert.Equal(livePos.X, w.Ball.Position.X, 3);
+        Assert.Equal(livePos.Z, w.Ball.Position.Z, 3);
+        Assert.Equal(0, w.ComboMultiplier);
+
+        // Swapping back restores the explosive modifier to ActiveModifiers.
+        Assert.True(w.TrySelectClosestLiveBall(new SimVec3(-1.2f, 0f, 1.5f), maxRadiusMeters: 2.6f, out _));
+        Assert.Single(w.ActiveModifiers.ActiveModifiers);
     }
 }

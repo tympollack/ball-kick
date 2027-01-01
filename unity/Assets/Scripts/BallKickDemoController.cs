@@ -146,6 +146,7 @@ namespace BallKick.Game
         private AppScreen _settingsReturnScreen = AppScreen.MainMenu;
         private bool _showTuningDrawer;
         private bool _comboArmedThisCharge;
+        private bool _liveBallTargetArmedThisCharge;
         private string _activeSmackBanner = string.Empty;
         private float _smackBannerTimer;
         private int _smackBannerScalePct = 100;
@@ -536,8 +537,6 @@ namespace BallKick.Game
         {
             PlayerSkill?.Reset();
             World?.Skill?.Reset();
-            _sessionSkillTaintedByDev = true;
-            Config?.MarkTuningDirty();
             ShowToast("Experience reset to Lv 1 (0 XP)");
         }
 
@@ -546,15 +545,19 @@ namespace BallKick.Game
             _actionSlowMoEngaged = false;
             _awaitingChainInput = false;
             _actionComboChainCount = 0;
+            _liveBallTargetArmedThisCharge = false;
             SkillCheck?.Reset();
         }
 
         private void HandleComboChainRelease(KickCommand cmd, bool isAerial)
         {
+            bool fireLive = _liveBallTargetArmedThisCharge && World.Ball.IsInFlight;
             if (SkillCheck == null || !SkillCheck.IsActive)
             {
                 EndActionComboSlowMo();
-                World.ApplyKick(cmd);
+                _liveBallTargetArmedThisCharge = false;
+                if (fireLive) World.ApplyLiveBallKick(cmd);
+                else World.ApplyKick(cmd);
                 ProcessSimEvents(World.DrainEvents());
                 return;
             }
@@ -579,6 +582,7 @@ namespace BallKick.Game
                 _actionSlowMoEngaged = false;
                 _awaitingChainInput = false;
                 _comboArmedThisCharge = false;
+                _liveBallTargetArmedThisCharge = false;
                 if (isAerial && World.Ball.IsInFlight)
                 {
                     int bonus = Config != null ? Config.PlayerMove.AirComboBonusMultiplierInt : 1;
@@ -586,6 +590,10 @@ namespace BallKick.Game
                     RecordAchievementMetric("aerialCombos", 1, isCumulativeDelta: true);
                     SessionStats?.RecordAerialCombo();
                     _avatarRig?.TriggerKickSwing(aerial: true);
+                }
+                else if (fireLive)
+                {
+                    World.ApplyLiveBallKick(cmd);
                 }
                 else
                 {
@@ -601,8 +609,10 @@ namespace BallKick.Game
             _actionSlowMoEngaged = false;
             _awaitingChainInput = false;
             _comboArmedThisCharge = false;
+            _liveBallTargetArmedThisCharge = false;
             ApplySkillCheckOutcome(outcome);
-            World.ApplyKick(cmd);
+            if (fireLive) World.ApplyLiveBallKick(cmd);
+            else World.ApplyKick(cmd);
             ProcessSimEvents(World.DrainEvents());
             ShowToast("MISS — COMBO ENDED");
         }
@@ -1982,7 +1992,8 @@ namespace BallKick.Game
 
             if (World.Ball.IsInFlight && !World.IsBallOutOfBounds)
             {
-                if (TargetPractice.TryCheckBallHit(World.Ball.Position, r, World.Bounds, World.Rng, out hit))
+                int primaryKickId = (int)(World.ActiveKickId & 0x7FFFFFFF);
+                if (TargetPractice.TryCheckBallHit(World.Ball.Position, r, World.Bounds, World.Rng, primaryKickId, out hit))
                 {
                     hitAny = true;
                 }
@@ -1993,7 +2004,8 @@ namespace BallKick.Game
                 {
                     var ex = World.GetExtraLiveBall(bi);
                     if (!ex.IsInFlight) continue;
-                    if (TargetPractice.TryCheckBallHit(ex.Position, r, World.Bounds, World.Rng, out hit))
+                    // Extra balls pass kickId = 0 so they award bonus XP without inflating shot accuracy.
+                    if (TargetPractice.TryCheckBallHit(ex.Position, r, World.Bounds, World.Rng, 0, out hit))
                     {
                         hitAny = true;
                         break;
@@ -2241,13 +2253,10 @@ namespace BallKick.Game
                     ShowToast($"{TierGags.ActiveHeadline} ({Mathf.CeilToInt(TierGags.RemainingMs / 1000f)}s)");
                     return;
                 }
-                if (Player != null)
-                {
-                    World.TrySelectClosestLiveBall(Player.Position, Player.Config.ComboKickRadiusM, out _);
-                }
+                _liveBallTargetArmedThisCharge = Player != null && World.TrySelectClosestLiveBall(Player.Position, Player.Config.ComboKickRadiusM, out _);
                 _keyboardCharging = true;
                 _keyboardCharge01 = 0.08f;
-                _comboArmedThisCharge = Player != null && Player.IsAirborne && Player.IsWithinComboKickRadius(World.Ball.Position, World.Ball.IsInFlight);
+                _comboArmedThisCharge = Player != null && Player.IsAirborne && _liveBallTargetArmedThisCharge;
                 var ctx = LiveBallEligibilityGate.Evaluate(World.GetEligibilitySnapshot(), LiveBallGate, out var gateReason);
                 if ((_comboArmedThisCharge || ctx == KickContext.LiveBallSkillCheck) && SkillCheck != null && SkillCheck.Begin(gateReason == LiveBallTriggerReason.None ? LiveBallTriggerReason.Airborne : gateReason, chaosEnabled: true))
                 {
@@ -2302,6 +2311,7 @@ namespace BallKick.Game
             {
                 _keyboardCharging = false;
                 bool fireAerial = _comboArmedThisCharge && World.Ball.IsInFlight;
+                bool fireLive = _liveBallTargetArmedThisCharge && World.Ball.IsInFlight;
                 var cmd = BuildCurrentKeyboardKick(cancelled: false, consumeId: true);
                 if (SkillCheck != null && SkillCheck.IsActive && _actionSlowMoEngaged)
                 {
@@ -2310,6 +2320,7 @@ namespace BallKick.Game
                 else
                 {
                     _comboArmedThisCharge = false;
+                    _liveBallTargetArmedThisCharge = false;
                     var outcome = StationaryCharge != null ? StationaryCharge.Release() : default;
                     World.KickTelemetry.Record(KickTelemetryEventKind.KickStationaryCharged, 0, 0, outcome.PowerPct, 0, ReleasePayloadKind.None, LiveBallTriggerReason.None);
                     if (fireAerial)
@@ -2318,6 +2329,10 @@ namespace BallKick.Game
                         World.ApplyAerialComboKick(cmd, bonusMultiplierInt: bonus);
                         _avatarRig?.TriggerKickSwing(aerial: true);
                         ShowToast($"AIR COMBO! ({World.ComboMultiplier}x)");
+                    }
+                    else if (fireLive)
+                    {
+                        World.ApplyLiveBallKick(cmd);
                     }
                     else
                     {
@@ -2369,12 +2384,9 @@ namespace BallKick.Game
 
             if (pointerDown && !_pointerCharging && !_pointerConsumedByUi && !IsPointerOverOverlay(pointerPos))
             {
-                if (Player != null)
-                {
-                    World.TrySelectClosestLiveBall(Player.Position, Player.Config.ComboKickRadiusM, out _);
-                }
+                _liveBallTargetArmedThisCharge = Player != null && World.TrySelectClosestLiveBall(Player.Position, Player.Config.ComboKickRadiusM, out _);
                 _pointerCharging = true;
-                _comboArmedThisCharge = Player != null && Player.IsAirborne && Player.IsWithinComboKickRadius(World.Ball.Position, World.Ball.IsInFlight);
+                _comboArmedThisCharge = Player != null && Player.IsAirborne && _liveBallTargetArmedThisCharge;
                 _dragStartScreen = pointerPos;
                 _currentPointerDrag = Vector2.zero;
                 _dragAim?.BeginDrag(pointerPos.x, pointerPos.y, Screen.height);
@@ -2436,6 +2448,7 @@ namespace BallKick.Game
             {
                 _pointerCharging = false;
                 bool fireAerial = _comboArmedThisCharge && World.Ball.IsInFlight;
+                bool fireLive = _liveBallTargetArmedThisCharge && World.Ball.IsInFlight;
                 _comboArmedThisCharge = false;
                 _currentPointerDrag = Vector2.zero;
                 var cmd = _dragAim != null
@@ -2450,6 +2463,7 @@ namespace BallKick.Game
                     }
                     else
                     {
+                        _liveBallTargetArmedThisCharge = false;
                         if (fireAerial)
                         {
                             int bonus = Config != null ? Config.PlayerMove.AirComboBonusMultiplierInt : 1;
@@ -2458,6 +2472,10 @@ namespace BallKick.Game
                             SessionStats?.RecordAerialCombo();
                             _avatarRig?.TriggerKickSwing(aerial: true);
                             ShowToast($"AIR COMBO! ({World.ComboMultiplier}x)");
+                        }
+                        else if (fireLive)
+                        {
+                            World.ApplyLiveBallKick(cmd);
                         }
                         else
                         {
@@ -2468,6 +2486,7 @@ namespace BallKick.Game
                 }
                 else
                 {
+                    _liveBallTargetArmedThisCharge = false;
                     EndActionComboSlowMo();
                     ShowToast("Cancelled (short drag)");
                 }
@@ -3079,6 +3098,11 @@ namespace BallKick.Game
             IsCharging = false;
             _pointerCharging = false;
             _keyboardCharging = false;
+            _liveBallTargetArmedThisCharge = false;
+            if (CurrentPlayMode == GamePlayMode.TargetPractice && TargetPractice != null && World != null)
+            {
+                TargetPractice.Reset(World.Bounds, World.Rng);
+            }
             SyncVisualsFromWorld();
         }
 
