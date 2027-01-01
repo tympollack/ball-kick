@@ -15,6 +15,7 @@ namespace BallKick.SimCore.Trials
         TimeTrial = 0,
         DailyEvent = 1,
         OpenPlay = 2,
+        TargetPractice = 3,
     }
 
     /// <summary>
@@ -65,6 +66,7 @@ namespace BallKick.SimCore.Trials
             {
                 case GamePlayMode.DailyEvent: return "Daily Event";
                 case GamePlayMode.OpenPlay: return "Open Play";
+                case GamePlayMode.TargetPractice: return "Target Practice";
                 default: return "Time Trial";
             }
         }

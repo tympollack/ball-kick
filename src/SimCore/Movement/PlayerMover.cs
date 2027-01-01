@@ -88,9 +88,9 @@ namespace BallKick.SimCore.Movement
             {
                 float g = Config.GravityMps2 * (airHangActive ? Config.AirHangGravityScale : 1.0f);
                 VerticalVelocityMps -= g * dt;
-                if (airHangActive && VerticalVelocityMps < -1.2f)
+                if (airHangActive && VerticalVelocityMps < -0.25f)
                 {
-                    VerticalVelocityMps = -1.2f;
+                    VerticalVelocityMps = -0.25f;
                 }
                 nextY += VerticalVelocityMps * dt;
                 float maxHeadY = System.Math.Max(0.2f, bounds.Max.Y - 1.75f);

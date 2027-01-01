@@ -73,10 +73,17 @@ namespace BallKick.Game
         public SharedRoomSessionController SharedSession { get; private set; }
         public DailyEventHighlightsService DailyHighlights { get; private set; }
         public AuthorityTierGagSystem TierGags { get; private set; }
+        public TargetPracticeController TargetPractice { get; private set; } = new TargetPracticeController();
+        public KickerStatsTracker SessionStats { get; private set; } = new KickerStatsTracker();
         public KickerSkillProgression PlayerSkill { get; private set; } = new KickerSkillProgression();
         public bool UsingRealtimeTransport { get; private set; }
         public bool IsDevOverlayOpen { get; set; }
         private bool _showHighlightsPanel;
+        private bool _showStatsPanel;
+        private bool _hasPrevPlayerPos;
+        private SimVec3 _prevPlayerPos;
+        private bool _hasPrevBallPos;
+        private SimVec3 _prevBallPos;
         private GameObject _backWindowGlassGo;
         private GameObject _backWindowOpenGo;
         private int _runDailyBucketKey;
@@ -104,6 +111,14 @@ namespace BallKick.Game
         private readonly Dictionary<string, Material> _shardMaterials = new Dictionary<string, Material>();
         private readonly List<GameObject> _arcDots = new List<GameObject>();
         private readonly List<GameObject> _birdVisuals = new List<GameObject>();
+        private readonly List<GameObject> _extraBallVisuals = new List<GameObject>();
+        private Material _extraBallBodyMat;
+        private Material _extraBallStripeMat;
+        private int _spawnedBallCounter;
+        private readonly List<GameObject> _practiceTargetVisuals = new List<GameObject>();
+        private Material _targetOuterMat;
+        private Material _targetMidMat;
+        private Material _targetBullseyeMat;
         private readonly List<ShardInstance> _shardPool = new List<ShardInstance>();
         private Renderer _ballRimRenderer;
         private Material _ballRimMat;
@@ -144,7 +159,8 @@ namespace BallKick.Game
         private int _actionComboChainCount;
 
         public bool IsActionSlowMoActive => CurrentScreen == AppScreen.Playing && SkillCheck != null && SkillCheck.IsActive && _actionSlowMoEngaged;
-        public float ActionSlowMoScale => IsActionSlowMoActive ? 0.14f : 1.0f;
+        // True bullet-time suspension (0.04x) keeps ball & player locked together across chained air combos.
+        public float ActionSlowMoScale => IsActionSlowMoActive ? 0.04f : 1.0f;
         public int ActionComboChainCount => _actionComboChainCount;
         private LoopbackSharedRoomHub _loopbackHub;
         private ISharedRoomTransport _localTransport;
@@ -483,12 +499,23 @@ namespace BallKick.Game
                 World.IsEndlessMode = false;
                 ShowToast($"Daily Event {DailyEventSelector.FormatBucketDate(ActiveDailyBucketKey)}");
             }
+            else if (mode == GamePlayMode.TargetPractice)
+            {
+                _runDailyBucketKey = ActiveDailyBucketKey;
+                int chosenRoom = roomIndex >= 0 ? roomIndex : CurrentRoomIndex;
+                LoadRoom(chosenRoom, TrialMode.ClearAllTargets);
+                World.IsEndlessMode = true;
+                TargetPractice?.Reset(World.Bounds, World.Rng);
+                SyncTargetPracticeVisuals();
+                ShowToast("Target Practice — Hit bullseyes for XP!");
+            }
             else if (mode == GamePlayMode.OpenPlay)
             {
                 _runDailyBucketKey = ActiveDailyBucketKey;
                 int chosenRoom = roomIndex >= 0 ? roomIndex : CurrentRoomIndex;
                 LoadRoom(chosenRoom, TrialMode.ClearAllTargets);
                 World.IsEndlessMode = true;
+                SyncTargetPracticeVisuals();
                 ShowToast("Open Play — Free Destruction!");
             }
             else
@@ -497,11 +524,21 @@ namespace BallKick.Game
                 int chosenRoom = roomIndex >= 0 ? roomIndex : CurrentRoomIndex;
                 LoadRoom(chosenRoom, _selectedMode);
                 World.IsEndlessMode = false;
+                SyncTargetPracticeVisuals();
                 ShowToast($"Time Trial — {CurrentRoom.DisplayName}");
             }
             _runWasEverTuningDirty = Config != null && Config.IsTuningDirty;
             CurrentScreen = AppScreen.Playing;
             ClearGuiKeyboardFocusAndState();
+        }
+
+        public void ResetSkillExperience()
+        {
+            PlayerSkill?.Reset();
+            World?.Skill?.Reset();
+            _sessionSkillTaintedByDev = true;
+            Config?.MarkTuningDirty();
+            ShowToast("Experience reset to Lv 1 (0 XP)");
         }
 
         private void EndActionComboSlowMo()
@@ -547,6 +584,7 @@ namespace BallKick.Game
                     int bonus = Config != null ? Config.PlayerMove.AirComboBonusMultiplierInt : 1;
                     World.ApplyAerialComboKick(cmd, bonusMultiplierInt: bonus);
                     RecordAchievementMetric("aerialCombos", 1, isCumulativeDelta: true);
+                    SessionStats?.RecordAerialCombo();
                     _avatarRig?.TriggerKickSwing(aerial: true);
                 }
                 else
@@ -1160,7 +1198,7 @@ namespace BallKick.Game
 
             float duration = mode == TrialMode.MaxDamageIn60s ? 60f : CurrentRoom.RoundDurationSeconds;
             World = new SimulationWorld(CurrentRoom.Seed, CurrentRoom.Bounds, CurrentRoom.TeePosition, CurrentRoom.Props, duration);
-            World.IsEndlessMode = CurrentPlayMode == GamePlayMode.OpenPlay;
+            World.IsEndlessMode = CurrentPlayMode == GamePlayMode.OpenPlay || CurrentPlayMode == GamePlayMode.TargetPractice;
             World.EnforceSkillProgression = true;
             // Sync persistent character skill progression across room switches.
             if (PlayerSkill == null) PlayerSkill = new KickerSkillProgression();
@@ -1827,8 +1865,17 @@ namespace BallKick.Game
                         Player.Position,
                         CurrentRoom?.Props,
                         World.IsPropShattered);
-                    Authority.Step(simDt, Player.Position, ChaosEnabled);
-                    if (Authority.State == AuthorityState.Chase && ChaosEnabled && TierGags != null)
+                    bool authorityActive = CurrentPlayMode != GamePlayMode.TargetPractice;
+                    AuthorityState prevAuth = Authority.State;
+                    if (authorityActive)
+                    {
+                        Authority.Step(simDt, Player.Position, ChaosEnabled);
+                        if ((prevAuth == AuthorityState.Chase || prevAuth == AuthorityState.Warn) && Authority.State == AuthorityState.Patrol)
+                        {
+                            SessionStats?.RecordAuthorityEscaped();
+                        }
+                    }
+                    if (authorityActive && Authority.State == AuthorityState.Chase && ChaosEnabled && TierGags != null)
                     {
                         float catchDist = SimVec3.Distance(
                             new SimVec3(Authority.Position.X, 0f, Authority.Position.Z),
@@ -1843,17 +1890,39 @@ namespace BallKick.Game
                             ShowToast($"{Authority.Profile.DisplayName}: {gag.Headline}");
                         }
                     }
-                    if (World.Ball.IsInFlight && (Authority.State == AuthorityState.Warn || Authority.State == AuthorityState.Chase))
+                    if ((Authority.State == AuthorityState.Warn || Authority.State == AuthorityState.Chase) && World.ActiveLiveBallCount > 0)
                     {
                         float hitScale = World.EnforceSkillProgression ? (World.Skill.HitboxScalePct / 100f) : 1.0f;
-                        float dist = SimVec3.Distance(
-                            new SimVec3(World.Ball.Position.X, 0f, World.Ball.Position.Z),
-                            new SimVec3(Authority.Position.X, 0f, Authority.Position.Z));
-                        if (dist <= 0.85f * hitScale && World.Ball.Position.Y <= 1.35f * Mathf.Max(1.0f, hitScale))
+                        bool anyBallHit = false;
+                        if (World.Ball.IsInFlight && !World.IsBallOutOfBounds)
+                        {
+                            float dist = SimVec3.Distance(
+                                new SimVec3(World.Ball.Position.X, 0f, World.Ball.Position.Z),
+                                new SimVec3(Authority.Position.X, 0f, Authority.Position.Z));
+                            anyBallHit = dist <= 0.85f * hitScale && World.Ball.Position.Y <= 1.35f * Mathf.Max(1.0f, hitScale);
+                        }
+                        if (!anyBallHit)
+                        {
+                            for (int bi = 0; bi < World.ExtraLiveBallCount; bi++)
+                            {
+                                var exBall = World.GetExtraLiveBall(bi);
+                                if (!exBall.IsInFlight) continue;
+                                float dist = SimVec3.Distance(
+                                    new SimVec3(exBall.Position.X, 0f, exBall.Position.Z),
+                                    new SimVec3(Authority.Position.X, 0f, Authority.Position.Z));
+                                if (dist <= 0.85f * hitScale && exBall.Position.Y <= 1.35f * Mathf.Max(1.0f, hitScale))
+                                {
+                                    anyBallHit = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (anyBallHit)
                         {
                             string bType = ActiveModifierPreset == "armored" ? "heavy" : (ActiveModifierPreset == "explosive" ? "explosive" : "soccer");
                             bool knocked = Authority.TryHitKnees(bType, kickerPlayerId: "local_player");
                             RecordAchievementMetric("kneeShots", 1, isCumulativeDelta: true);
+                            if (knocked) SessionStats?.RecordAuthoritySubverted();
                             ShowToast($"{Authority.Profile.DisplayName}: {Authority.LastPopup}");
                             if (knocked)
                             {
@@ -1879,9 +1948,126 @@ namespace BallKick.Game
             }
 
             World.AdvanceFrame(Time.fixedDeltaTime * ActionSlowMoScale);
+            if (World.Ball.IsInFlight && !World.IsBallOutOfBounds)
+            {
+                if (_hasPrevBallPos) SessionStats?.AddBallStep(_prevBallPos, World.Ball.Position);
+                _prevBallPos = World.Ball.Position;
+                _hasPrevBallPos = true;
+            }
+            else
+            {
+                _hasPrevBallPos = false;
+            }
+            if (Player != null)
+            {
+                if (_hasPrevPlayerPos) SessionStats?.AddPlayerStep(_prevPlayerPos, Player.Position);
+                _prevPlayerPos = Player.Position;
+                _hasPrevPlayerPos = true;
+            }
             ProcessSimEvents(World.DrainEvents());
             ProcessSurfaceHits(World.DrainSurfaceHits());
+            if (CurrentPlayMode == GamePlayMode.TargetPractice && TargetPractice != null)
+            {
+                CheckTargetPracticeHits();
+            }
             SyncVisualsFromWorld();
+        }
+
+        private void CheckTargetPracticeHits()
+        {
+            if (World == null || TargetPractice == null) return;
+            float r = World.BallConfig.RadiusMeters;
+            bool hitAny = false;
+            TargetHitResult hit = default;
+
+            if (World.Ball.IsInFlight && !World.IsBallOutOfBounds)
+            {
+                if (TargetPractice.TryCheckBallHit(World.Ball.Position, r, World.Bounds, World.Rng, out hit))
+                {
+                    hitAny = true;
+                }
+            }
+            if (!hitAny)
+            {
+                for (int bi = 0; bi < World.ExtraLiveBallCount; bi++)
+                {
+                    var ex = World.GetExtraLiveBall(bi);
+                    if (!ex.IsInFlight) continue;
+                    if (TargetPractice.TryCheckBallHit(ex.Position, r, World.Bounds, World.Rng, out hit))
+                    {
+                        hitAny = true;
+                        break;
+                    }
+                }
+            }
+
+            if (hitAny)
+            {
+                bool leveled = World.Skill.AddXp(hit.XpAwarded);
+                SessionStats?.RecordTargetHit(hit.IsBullseye);
+                SpawnShatterBurst(ToUnity(hit.HitPosition), hit.IsBullseye ? Palette.HudAccentGold : Palette.HudSuccessGreen, 0, hit.IsBullseye ? 16 : 9);
+                _shakeTrauma = ReduceMotion ? 0f : Mathf.Min(1f, _shakeTrauma + (hit.IsBullseye ? 0.35f : 0.16f));
+                string tag = hit.IsBullseye ? "BULLSEYE!" : "TARGET HIT!";
+                string lvlTag = leveled ? $" • LV {World.Skill.Level}!" : "";
+                ShowToast($"{tag} +{hit.XpAwarded} XP (x{hit.StreakCount}){lvlTag}");
+                SyncTargetPracticeVisuals();
+            }
+        }
+
+        private void SyncTargetPracticeVisuals()
+        {
+            if (_worldRoot == null) return;
+            bool show = CurrentScreen == AppScreen.Playing && CurrentPlayMode == GamePlayMode.TargetPractice && TargetPractice != null;
+            int count = show ? TargetPractice.Targets.Count : 0;
+
+            while (_practiceTargetVisuals.Count < count)
+            {
+                if (_targetOuterMat == null) _targetOuterMat = MakeLitMat("PracticeTargetRed", Palette.HudDangerRed, smoothness: 0.25f);
+                if (_targetMidMat == null) _targetMidMat = MakeLitMat("PracticeTargetCream", Palette.HudTextLight, smoothness: 0.2f);
+                if (_targetBullseyeMat == null) _targetBullseyeMat = MakeLitMat("PracticeTargetGold", Palette.HudAccentGold, smoothness: 0.45f, emission: Palette.HudAccentGold * 0.35f);
+
+                var root = new GameObject($"PracticeTarget_{_practiceTargetVisuals.Count + 1}");
+                root.transform.SetParent(_worldRoot, false);
+
+                var outer = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                outer.name = "OuterRing";
+                outer.transform.SetParent(root.transform, false);
+                outer.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+                outer.transform.localScale = new Vector3(2f, 0.05f, 2f);
+                Destroy(outer.GetComponent<Collider>());
+                outer.GetComponent<Renderer>().sharedMaterial = _targetOuterMat;
+
+                var mid = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                mid.name = "MidRing";
+                mid.transform.SetParent(root.transform, false);
+                mid.transform.localPosition = new Vector3(0f, 0f, -0.025f);
+                mid.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+                mid.transform.localScale = new Vector3(1.32f, 0.055f, 1.32f);
+                Destroy(mid.GetComponent<Collider>());
+                mid.GetComponent<Renderer>().sharedMaterial = _targetMidMat;
+
+                var bull = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                bull.name = "Bullseye";
+                bull.transform.SetParent(root.transform, false);
+                bull.transform.localPosition = new Vector3(0f, 0f, -0.05f);
+                bull.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+                bull.transform.localScale = new Vector3(0.84f, 0.06f, 0.84f);
+                Destroy(bull.GetComponent<Collider>());
+                bull.GetComponent<Renderer>().sharedMaterial = _targetBullseyeMat;
+
+                _practiceTargetVisuals.Add(root);
+            }
+
+            for (int i = 0; i < _practiceTargetVisuals.Count; i++)
+            {
+                bool active = i < count;
+                var go = _practiceTargetVisuals[i];
+                if (go.activeSelf != active) go.SetActive(active);
+                if (!active) continue;
+                var t = TargetPractice.Targets[i];
+                go.transform.localPosition = ToUnity(t.Center);
+                go.transform.localScale = Vector3.one * t.RadiusMeters;
+            }
         }
 
         private void HandleGlobalHotkeys()
@@ -2055,6 +2241,10 @@ namespace BallKick.Game
                     ShowToast($"{TierGags.ActiveHeadline} ({Mathf.CeilToInt(TierGags.RemainingMs / 1000f)}s)");
                     return;
                 }
+                if (Player != null)
+                {
+                    World.TrySelectClosestLiveBall(Player.Position, Player.Config.ComboKickRadiusM, out _);
+                }
                 _keyboardCharging = true;
                 _keyboardCharge01 = 0.08f;
                 _comboArmedThisCharge = Player != null && Player.IsAirborne && Player.IsWithinComboKickRadius(World.Ball.Position, World.Ball.IsInFlight);
@@ -2179,6 +2369,10 @@ namespace BallKick.Game
 
             if (pointerDown && !_pointerCharging && !_pointerConsumedByUi && !IsPointerOverOverlay(pointerPos))
             {
+                if (Player != null)
+                {
+                    World.TrySelectClosestLiveBall(Player.Position, Player.Config.ComboKickRadiusM, out _);
+                }
                 _pointerCharging = true;
                 _comboArmedThisCharge = Player != null && Player.IsAirborne && Player.IsWithinComboKickRadius(World.Ball.Position, World.Ball.IsInFlight);
                 _dragStartScreen = pointerPos;
@@ -2261,6 +2455,7 @@ namespace BallKick.Game
                             int bonus = Config != null ? Config.PlayerMove.AirComboBonusMultiplierInt : 1;
                             World.ApplyAerialComboKick(cmd, bonusMultiplierInt: bonus);
                             RecordAchievementMetric("aerialCombos", 1, isCumulativeDelta: true);
+                            SessionStats?.RecordAerialCombo();
                             _avatarRig?.TriggerKickSwing(aerial: true);
                             ShowToast($"AIR COMBO! ({World.ComboMultiplier}x)");
                         }
@@ -2455,6 +2650,11 @@ namespace BallKick.Game
                         break;
                     case SimEventType.KickLaunched:
                         _currentChainDepth = 0;
+                        SessionStats?.RecordKick();
+                        if (CurrentPlayMode == GamePlayMode.TargetPractice && TargetPractice != null)
+                        {
+                            TargetPractice.RecordShotLaunched((int)(ev.KickId & 0x7FFFFFFF));
+                        }
                         _avatarRig?.TriggerKickSwing();
                         _fovKick = ReduceMotion ? 0f : 3.2f;
                         _shakeTrauma = ReduceMotion ? 0f : Mathf.Max(_shakeTrauma, 0.18f);
@@ -2554,13 +2754,16 @@ namespace BallKick.Game
                             }
                         }
                         RecordAchievementMetric("propsBroken", 1, isCumulativeDelta: true);
+                        SessionStats?.RecordPropBroken(Mathf.Max(0, ev.CostDeltaCents / 100), World != null ? World.ComboMultiplier : 1);
                         RecordAchievementMetric("runDamageUsd", Mathf.RoundToInt(Ledger != null ? Ledger.TotalDamageUsd : 0f), isCumulativeDelta: false);
                         RecordAchievementMetric("comboMultiplier", Mathf.RoundToInt(World != null ? World.ComboMultiplier : 1f), isCumulativeDelta: false);
                         break;
                     case SimEventType.KickShanked:
+                        SessionStats?.RecordShank();
                         ShowToast($"SHANK! ({ev.ImpactSpeedMps:+0.0;-0.0}° wobble — build leg skill!)");
                         break;
                     case SimEventType.WindowShattered:
+                        SessionStats?.RecordWindowShattered(Mathf.Max(0, ev.CostDeltaCents > 0 ? ev.CostDeltaCents / 100 : 450));
                         if (_backWindowGlassGo != null) _backWindowGlassGo.SetActive(false);
                         if (_backWindowOpenGo != null) _backWindowOpenGo.SetActive(true);
                         Ledger.RecordBreak(new PropBreakEvent(
@@ -2581,6 +2784,7 @@ namespace BallKick.Game
                         ShowToast("WINDOW SHATTERED! +$450");
                         break;
                     case SimEventType.BallOutOfBounds:
+                        SessionStats?.RecordOutOfBounds();
                         SpawnShatterBurst(ToUnity(ev.Position), Palette.HudAccentGold, 0, 8);
                         ShowToast(World.OutOfBoundsReason);
                         break;
@@ -2763,14 +2967,68 @@ namespace BallKick.Game
                 Vector3 spinAxis = new Vector3(vel.z, snap.Ball.Spin.Y * 0.5f, -vel.x);
                 if (spinAxis.sqrMagnitude > 0.001f)
                 {
-                    _ballVisual.Rotate(spinAxis.normalized, vel.magnitude * Time.fixedDeltaTime * 95f, Space.World);
+                    _ballVisual.Rotate(spinAxis.normalized, vel.magnitude * Time.fixedDeltaTime * ActionSlowMoScale * 95f, Space.World);
                 }
             }
+
+            SyncExtraBallVisuals();
+            SyncTargetPracticeVisuals();
 
             for (int i = 0; i < snap.Props.Length; i++)
             {
                 var p = snap.Props[i];
                 if (_propObjects.TryGetValue(p.PropId, out var go)) go.SetActive(!p.IsShattered);
+            }
+        }
+
+        private void SyncExtraBallVisuals()
+        {
+            if (_worldRoot == null || World == null) return;
+            int count = World.ExtraLiveBallCount;
+            while (_extraBallVisuals.Count < count)
+            {
+                if (_extraBallBodyMat == null)
+                {
+                    _extraBallBodyMat = MakeLitMat("ExtraKickballBody", new Color(0.95f, 0.52f, 0.24f), smoothness: 0.62f);
+                }
+                if (_extraBallStripeMat == null)
+                {
+                    _extraBallStripeMat = MakeLitMat("ExtraKickballStripe", Palette.TvScreenGlow, smoothness: 0.4f);
+                }
+                var ballRoot = new GameObject($"LiveBall_Extra_{_extraBallVisuals.Count + 1}");
+                ballRoot.transform.SetParent(_worldRoot, false);
+                float d = 0.36f;
+                var sphere = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                sphere.name = "BallShell";
+                sphere.transform.SetParent(ballRoot.transform, false);
+                sphere.transform.localScale = new Vector3(d, d, d);
+                Destroy(sphere.GetComponent<Collider>());
+                sphere.GetComponent<Renderer>().sharedMaterial = _extraBallBodyMat;
+
+                var stripe = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                stripe.name = "SpinStripe";
+                stripe.transform.SetParent(ballRoot.transform, false);
+                stripe.transform.localScale = new Vector3(d * 1.015f, d * 0.14f, d * 1.015f);
+                Destroy(stripe.GetComponent<Collider>());
+                stripe.GetComponent<Renderer>().sharedMaterial = _extraBallStripeMat;
+
+                _extraBallVisuals.Add(ballRoot);
+            }
+
+            for (int i = 0; i < _extraBallVisuals.Count; i++)
+            {
+                bool active = i < count;
+                var go = _extraBallVisuals[i];
+                if (go.activeSelf != active) go.SetActive(active);
+                if (!active) continue;
+                var exBall = World.GetExtraLiveBall(i);
+                go.transform.localPosition = ToUnity(exBall.Position);
+                Vector3 vel = ToUnity(exBall.Velocity);
+                Vector3 spinAxis = new Vector3(vel.z, exBall.Spin.Y * 0.5f, -vel.x);
+                if (spinAxis.sqrMagnitude > 0.001f)
+                {
+                    go.transform.Rotate(spinAxis.normalized, vel.magnitude * Time.fixedDeltaTime * ActionSlowMoScale * 95f, Space.World);
+                }
             }
         }
 
@@ -2977,11 +3235,13 @@ namespace BallKick.Game
             // Top-left goal & damage ledger card.
             DrawRect(new Rect(16, 16, 298, 110), new Color(0.10f, 0.09f, 0.08f, 0.88f));
             string modeTag = DailyEventSelector.FormatModeTitle(CurrentPlayMode).ToUpperInvariant();
-            string goalText = CurrentPlayMode == GamePlayMode.OpenPlay
-                ? $"{CurrentRoom.DisplayName} — OPEN PLAY"
-                : (_selectedMode == TrialMode.MaxDamageIn60s
-                    ? $"{CurrentRoom.DisplayName} — {modeTag} (60s)"
-                    : $"{CurrentRoom.DisplayName} — {modeTag}");
+            string goalText = CurrentPlayMode == GamePlayMode.TargetPractice
+                ? $"{CurrentRoom.DisplayName} — TARGET PRACTICE"
+                : (CurrentPlayMode == GamePlayMode.OpenPlay
+                    ? $"{CurrentRoom.DisplayName} — OPEN PLAY"
+                    : (_selectedMode == TrialMode.MaxDamageIn60s
+                        ? $"{CurrentRoom.DisplayName} — {modeTag} (60s)"
+                        : $"{CurrentRoom.DisplayName} — {modeTag}"));
             GUI.Label(new Rect(28, 22, 274, 22), goalText, _headerStyle);
             GUI.Label(new Rect(28, 44, 130, 30), $"{snap.ShatteredCount} / {snap.BreakableTotalCount}", _valueStyle);
             GUI.Label(new Rect(156, 44, 148, 30), HudFormatter.FormatCurrencyUsd(Ledger.TotalDamageUsd), _valueStyle);
@@ -3063,9 +3323,14 @@ namespace BallKick.Game
                 GUI.Label(new Rect(24, 364, 282, 18), "Kick & Skill Check Triggers", _headerStyle);
                 if (GUI.Button(new Rect(24, 386, 138, 24), "Spawn Live Ball", _buttonStyle))
                 {
-                    World?.SpawnLiveBouncingBall(new SimVec3(1.5f, 3.2f, 2.5f));
+                    int idx = _spawnedBallCounter++;
+                    float angle = (idx * 1.15f) - 0.6f;
+                    var offset = new SimVec3(Mathf.Sin(angle) * 0.85f, (idx % 2) * 0.25f, Mathf.Cos(angle) * 0.35f);
+                    var vel = new SimVec3(Mathf.Sin(angle) * 2.1f, 3.0f + (idx % 3) * 0.45f, 1.8f + Mathf.Cos(angle) * 0.9f);
+                    World?.SpawnLiveBouncingBall(vel, offset);
+                    SyncVisualsFromWorld();
                     Config.MarkTuningDirty();
-                    ShowToast("Live ball spawned! Jump + LMB/K!");
+                    ShowToast($"Live ball spawned! ({World?.ActiveLiveBallCount ?? 0} active)");
                 }
                 if (GUI.Button(new Rect(166, 386, 136, 24), LiveBallGate.Enabled ? "Gate: ON" : "Gate: OFF", _buttonStyle))
                 {
@@ -3110,8 +3375,11 @@ namespace BallKick.Game
             // Top-right timer & controls.
             DrawRect(new Rect(vw - 248, 16, 232, 142), new Color(0.10f, 0.09f, 0.08f, 0.88f));
             Color prevColor = _valueStyle.normal.textColor;
-            string timerText = CurrentPlayMode == GamePlayMode.OpenPlay ? "OPEN" : HudFormatter.FormatSeconds(snap.TimeRemainingSeconds);
-            _valueStyle.normal.textColor = (CurrentPlayMode != GamePlayMode.OpenPlay && snap.TimeRemainingSeconds < 10f) ? Palette.HudDangerRed : Palette.HudTextLight;
+            string timerText = CurrentPlayMode == GamePlayMode.TargetPractice
+                ? "PRAC"
+                : (CurrentPlayMode == GamePlayMode.OpenPlay ? "OPEN" : HudFormatter.FormatSeconds(snap.TimeRemainingSeconds));
+            bool isEndlessTimer = CurrentPlayMode == GamePlayMode.OpenPlay || CurrentPlayMode == GamePlayMode.TargetPractice;
+            _valueStyle.normal.textColor = (!isEndlessTimer && snap.TimeRemainingSeconds < 10f) ? Palette.HudDangerRed : Palette.HudTextLight;
             GUI.Label(new Rect(vw - 236, 22, 110, 32), timerText, _valueStyle);
             _valueStyle.normal.textColor = prevColor;
 
@@ -3246,13 +3514,39 @@ namespace BallKick.Game
                 GUI.Label(new Rect(ox, oy + 30, ow, 20), $"Returning to tee in {Mathf.CeilToInt(World.OutOfBoundsReturnRemainingSec)}s...", _smallStyle);
             }
 
-            // Compact skill progression strip (bottom-left above hints).
+            // Target Practice accuracy telemetry strip.
+            if (CurrentScreen == AppScreen.Playing && CurrentPlayMode == GamePlayMode.TargetPractice && TargetPractice != null)
+            {
+                float tw = 440f;
+                float tx = (vw - tw) * 0.5f;
+                DrawRect(new Rect(tx - 2, 14, tw + 4, 34), Palette.HudAccentGold);
+                DrawRect(new Rect(tx, 16, tw, 30), new Color(0.08f, 0.08f, 0.07f, 0.94f));
+                GUI.Label(new Rect(tx + 8, 21, tw - 16, 20), $"TARGETS {TargetPractice.Hits}  •  BULLSEYES {TargetPractice.Bullseyes}  •  ACC {TargetPractice.HitAccuracyPct}%  •  STREAK {TargetPractice.CurrentStreak} (BEST {TargetPractice.BestStreak})", _smallStyle);
+            }
+
+            // Compact skill progression strip (bottom-left above hints) with clickable Stats toggle.
             if (CurrentScreen == AppScreen.Playing && World != null && World.EnforceSkillProgression)
             {
                 var sk = World.Skill;
                 float py = TouchControlsVisible ? 216f : (vh - 64f);
-                DrawRect(new Rect(16, py, 340, 26), new Color(0.08f, 0.08f, 0.10f, 0.90f));
-                GUI.Label(new Rect(24, py + 4, 324, 18), $"[{sk.RankCode}] Lv {sk.Level} {sk.Title} • Pwr {sk.MaxPowerPct}% • Acc {sk.AccuracyPct}% • Box {sk.HitboxScalePct}%", _receiptStyle);
+                DrawRect(new Rect(16, py, 404, 26), new Color(0.08f, 0.08f, 0.10f, 0.90f));
+                GUI.Label(new Rect(24, py + 4, 326, 18), $"[{sk.RankCode}] Lv {sk.Level} {sk.Title} • Pwr {sk.MaxPowerPct}% • Acc {sk.AccuracyPct}% • Box {sk.HitboxScalePct}%", _receiptStyle);
+                UiButton(new Rect(354, py + 2, 62, 22), _showStatsPanel ? "Hide" : "Stats", _buttonStyle, () => _showStatsPanel = !_showStatsPanel);
+
+                if (_showStatsPanel && SessionStats != null)
+                {
+                    float sy = py - 156f;
+                    DrawRect(new Rect(14, sy - 2, 344, 152), Palette.HudAccentGold);
+                    DrawRect(new Rect(16, sy, 340, 148), new Color(0.07f, 0.07f, 0.08f, 0.95f));
+                    GUI.Label(new Rect(24, sy + 6, 324, 18), $"SKILL & SESSION STATS  (Lv {sk.Level}/{KickerSkillProgression.ProficientLevel} Pro • {sk.TotalXp:N0} XP)", _headerStyle);
+                    GUI.Label(new Rect(24, sy + 28, 324, 18), $"Kicks: {SessionStats.TotalKicks}  •  Air Combos: {SessionStats.AerialCombos}  •  Shanks: {SessionStats.ShanksCount}", _receiptStyle);
+                    GUI.Label(new Rect(24, sy + 48, 324, 18), $"Distance: {SessionStats.TotalDistanceMeters:F1}m (You {SessionStats.PlayerDistanceMeters:F1}m • Ball {SessionStats.BallDistanceMeters:F1}m)", _receiptStyle);
+                    GUI.Label(new Rect(24, sy + 68, 324, 18), $"Authority Subverted: {SessionStats.AuthoritySubverted}  •  Escapes: {SessionStats.AuthorityEscaped}", _receiptStyle);
+                    GUI.Label(new Rect(24, sy + 88, 324, 18), $"Props: {SessionStats.PropsBroken}  •  Windows: {SessionStats.WindowsShattered}  •  OOB: {SessionStats.OutOfBoundsCount}", _receiptStyle);
+                    GUI.Label(new Rect(24, sy + 108, 324, 18), $"Targets: {SessionStats.TargetHits} ({SessionStats.TargetBullseyes} ★)  •  Peak Combo: {SessionStats.PeakCombo}x", _receiptStyle);
+                    UiButton(new Rect(24, sy + 126, 156, 18), "Reset Stats", _buttonStyle, () => { SessionStats.Reset(); ShowToast("Session stats cleared"); });
+                    UiButton(new Rect(184, sy + 126, 156, 18), "Reset XP (Lv 1)", _buttonStyle, ResetSkillExperience);
+                }
             }
 
             // Cover cool-off & active authority tier gag indicators.
@@ -3277,7 +3571,7 @@ namespace BallKick.Game
             if (IsDevOverlayOpen && TriggerBus != null && WindowController != null && SharedStructure != null)
             {
                 float dw = 320f;
-                float dh = 424f;
+                float dh = 524f;
                 float dx = vw - dw - 16f;
                 float dy = 166f;
                 DrawRect(new Rect(dx - 2, dy - 2, dw + 4, dh + 4), Palette.HudAccentGold);
@@ -3298,10 +3592,11 @@ namespace BallKick.Game
                 UiButton(new Rect(dx + 162, dy + 190, 148, 24), ChaosEnabled ? "Chaos: ON" : "Chaos: OFF", _buttonStyle, () => TriggerBus.Fire(RoomTriggerCommand.ToggleChaosMode));
                 UiButton(new Rect(dx + 10, dy + 218, 146, 24), "+ Spawn Peer Bot", _buttonStyle, SpawnPeerBot);
                 UiButton(new Rect(dx + 162, dy + 218, 148, 24), "Clear Peers", _buttonStyle, ClearPeerBots);
-                UiButton(new Rect(dx + 10, dy + 246, 72, 22), "Lv 1", _buttonStyle, () => { World.Skill.SetLevelDirect(1); _sessionSkillTaintedByDev = true; Config?.MarkTuningDirty(); });
-                UiButton(new Rect(dx + 86, dy + 246, 72, 22), "+250 XP", _buttonStyle, () => { World.Skill.AddXp(250); _sessionSkillTaintedByDev = true; Config?.MarkTuningDirty(); });
-                UiButton(new Rect(dx + 162, dy + 246, 72, 22), "Lv 10", _buttonStyle, () => { World.Skill.SetLevelDirect(10); _sessionSkillTaintedByDev = true; Config?.MarkTuningDirty(); });
-                UiButton(new Rect(dx + 238, dy + 246, 72, 22), "S-Rank", _buttonStyle, () => { World.Skill.SetLevelDirect(25); _sessionSkillTaintedByDev = true; Config?.MarkTuningDirty(); });
+                UiButton(new Rect(dx + 10, dy + 246, 62, 22), "Reset XP", _buttonStyle, ResetSkillExperience);
+                UiButton(new Rect(dx + 75, dy + 246, 56, 22), "+1k XP", _buttonStyle, () => { World.Skill.AddXp(1000); _sessionSkillTaintedByDev = true; Config?.MarkTuningDirty(); });
+                UiButton(new Rect(dx + 134, dy + 246, 52, 22), "Lv 50", _buttonStyle, () => { World.Skill.SetLevelDirect(50); _sessionSkillTaintedByDev = true; Config?.MarkTuningDirty(); });
+                UiButton(new Rect(dx + 189, dy + 246, 58, 22), "Pro 100", _buttonStyle, () => { World.Skill.SetLevelDirect(KickerSkillProgression.ProficientLevel); _sessionSkillTaintedByDev = true; Config?.MarkTuningDirty(); });
+                UiButton(new Rect(dx + 250, dy + 246, 60, 22), "S-Rank", _buttonStyle, () => { World.Skill.SetLevelDirect(KickerSkillProgression.SRankLevel); _sessionSkillTaintedByDev = true; Config?.MarkTuningDirty(); });
                 if (SharedSession != null && Presence != null)
                 {
                     string modeLbl = UsingRealtimeTransport ? "REALTIME" : "LOOPBACK";
@@ -3311,9 +3606,18 @@ namespace BallKick.Game
                 {
                     GUI.Label(new Rect(dx + 10, dy + 296, dw - 20, 18), $"Achievements: {Achievements.UnlockedIds.Count}/{Achievements.Definitions.Count} ({Achievements.TotalPoints} pts • Q:{Achievements.PendingSyncCount})", _receiptStyle);
                 }
-                GUI.Label(new Rect(dx + 10, dy + 320, dw - 20, 18), $"Skill: [{World.Skill.RankCode}] Lv {World.Skill.Level} ({World.Skill.TotalXp} XP) • Pwr {World.Skill.MaxPowerPct}%", _receiptStyle);
-                GUI.Label(new Rect(dx + 10, dy + 340, dw - 20, 18), $"Triggers fired: {TriggerBus.Log.Count} • Dirty: {(Config != null && Config.IsTuningDirty)}", _receiptStyle);
-                UiButton(new Rect(dx + 10, dy + 378, dw - 20, 26), "Close Overlay (` / F1)", _buttonStyle, () => IsDevOverlayOpen = false);
+                GUI.Label(new Rect(dx + 10, dy + 320, dw - 20, 18), $"Skill: [{World.Skill.RankCode}] Lv {World.Skill.Level} ({World.Skill.TotalXp:N0}/{World.Skill.NextLevelXp:N0} XP) • Pwr {World.Skill.MaxPowerPct}%", _receiptStyle);
+                if (SessionStats != null)
+                {
+                    GUI.Label(new Rect(dx + 10, dy + 340, dw - 20, 18), $"Kicks: {SessionStats.TotalKicks} • Air Combos: {SessionStats.AerialCombos} • Shanks: {SessionStats.ShanksCount}", _receiptStyle);
+                    GUI.Label(new Rect(dx + 10, dy + 360, dw - 20, 18), $"Dist: {SessionStats.TotalDistanceMeters:F1}m (Run {SessionStats.PlayerDistanceMeters:F1}m • Ball {SessionStats.BallDistanceMeters:F1}m)", _receiptStyle);
+                    GUI.Label(new Rect(dx + 10, dy + 380, dw - 20, 18), $"Authority Subverted: {SessionStats.AuthoritySubverted} • Escapes: {SessionStats.AuthorityEscaped}", _receiptStyle);
+                    GUI.Label(new Rect(dx + 10, dy + 400, dw - 20, 18), $"Props: {SessionStats.PropsBroken} • Win: {SessionStats.WindowsShattered} • OOB: {SessionStats.OutOfBoundsCount}", _receiptStyle);
+                    GUI.Label(new Rect(dx + 10, dy + 420, dw - 20, 18), $"Targets: {SessionStats.TargetHits} ({SessionStats.TargetBullseyes} ★) • Dmg: ${SessionStats.TotalDamageUsd:N0}", _receiptStyle);
+                }
+                GUI.Label(new Rect(dx + 10, dy + 444, dw - 20, 18), $"Triggers fired: {TriggerBus.Log.Count} • Dirty: {(Config != null && Config.IsTuningDirty)}", _receiptStyle);
+                UiButton(new Rect(dx + 10, dy + 466, 146, 22), "Reset Stats", _buttonStyle, () => { SessionStats?.Reset(); ShowToast("Session stats cleared"); });
+                UiButton(new Rect(dx + 162, dy + 466, 148, 22), "Close Overlay (` / F1)", _buttonStyle, () => IsDevOverlayOpen = false);
             }
 
             // Achievement unlocked banner (server-verified @digitalcanopy/achievements catalog).
@@ -3367,18 +3671,28 @@ namespace BallKick.Game
                 _headerStyle.normal.textColor = prevA;
             }
 
-            // Glowing Air Combo indicator when jumping within radius of a live ball!
-            if (CurrentScreen == AppScreen.Playing && Player != null && Player.IsAirborne && Player.IsWithinComboKickRadius(World.Ball.Position, World.Ball.IsInFlight))
+            // Glowing Air Combo & Closest-Ball Target indicator when near live ball(s).
+            if (CurrentScreen == AppScreen.Playing && Player != null && World != null)
             {
-                float cw = 290f;
-                float cx = (vw - cw) * 0.5f;
-                float cy = vh * 0.62f;
-                DrawRect(new Rect(cx - 2, cy - 2, cw + 4, 34), Palette.HudSuccessGreen);
-                DrawRect(new Rect(cx, cy, cw, 30), new Color(0.08f, 0.09f, 0.07f, 0.92f));
-                Color prevC = _headerStyle.normal.textColor;
-                _headerStyle.normal.textColor = Palette.HudSuccessGreen;
-                GUI.Label(new Rect(cx, cy + 4, cw, 22), "AIR COMBO READY! (LMB / K)", _headerStyle);
-                _headerStyle.normal.textColor = prevC;
+                bool hasTarget = World.TryGetClosestLiveBallPosition(Player.Position, Player.Config.ComboKickRadiusM, out var closestPos, out _, out _);
+                if (hasTarget && _cam != null && (World.ExtraLiveBallCount > 0 || Player.IsAirborne))
+                {
+                    string ballTag = Player.IsAirborne ? "AIR COMBO TARGET" : "NEAREST BALL";
+                    Color ballCol = Player.IsAirborne ? Palette.HudSuccessGreen : Palette.TvScreenGlow;
+                    DrawScreenTargetReticle(ToUnity(closestPos), ballTag, ballCol, vw, vh, uiScale);
+                }
+                if (Player.IsAirborne && hasTarget)
+                {
+                    float cw = 290f;
+                    float cx = (vw - cw) * 0.5f;
+                    float cy = vh * 0.62f;
+                    DrawRect(new Rect(cx - 2, cy - 2, cw + 4, 34), Palette.HudSuccessGreen);
+                    DrawRect(new Rect(cx, cy, cw, 30), new Color(0.08f, 0.09f, 0.07f, 0.92f));
+                    Color prevC = _headerStyle.normal.textColor;
+                    _headerStyle.normal.textColor = Palette.HudSuccessGreen;
+                    GUI.Label(new Rect(cx, cy + 4, cw, 22), "AIR COMBO READY! (LMB / K)", _headerStyle);
+                    _headerStyle.normal.textColor = prevC;
+                }
             }
 
             // Mobile / tablet virtual touch controls (auto-enabled on mobile, WebGL, and touchscreens).
@@ -3463,7 +3777,7 @@ namespace BallKick.Game
         {
             DrawRect(new Rect(0, 0, vw, vh), new Color(0.06f, 0.05f, 0.04f, 0.56f));
             float mw = 540f;
-            float mh = 432f;
+            float mh = 508f;
             float mx = (vw - mw) * 0.5f;
             float my = (vh - mh) * 0.5f;
             DrawRect(new Rect(mx - 3, my - 3, mw + 6, mh + 6), Palette.HudAccentGold);
@@ -3476,7 +3790,7 @@ namespace BallKick.Game
             int dailyRoomIdx = DailyEventSelector.SelectStageIndex(ActiveDailyBucketKey, _rooms.Count);
             string dailyDate = DailyEventSelector.FormatBucketDate(ActiveDailyBucketKey);
 
-            // Three core play modes.
+            // Four core play modes.
             UiButton(new Rect(mx + 38, my + 100, mw - 76, 48), $"DAILY EVENT  —  {dailyDate}  •  {_rooms[dailyRoomIdx].DisplayName}", _buttonStyle, () => StartPlayMode(GamePlayMode.DailyEvent, dailyRoomIdx));
             GUI.Label(new Rect(mx + 38, my + 150, mw - 76, 18), "One shared room • Unlimited drop-ins • Wild ball mods active", _smallStyle);
 
@@ -3486,16 +3800,19 @@ namespace BallKick.Game
             UiButton(new Rect(mx + 38, my + 258, mw - 76, 46), $"OPEN PLAY  —  {_rooms[CurrentRoomIndex].DisplayName} (No Timer)", _buttonStyle, () => StartPlayMode(GamePlayMode.OpenPlay, CurrentRoomIndex));
             GUI.Label(new Rect(mx + 38, my + 306, mw - 76, 18), "Free roam sandbox • Blast walls, test mods, zero timer pressure", _smallStyle);
 
+            UiButton(new Rect(mx + 38, my + 336, mw - 76, 46), $"TARGET PRACTICE  —  {_rooms[CurrentRoomIndex].DisplayName} (Accuracy XP)", _buttonStyle, () => StartPlayMode(GamePlayMode.TargetPractice, CurrentRoomIndex));
+            GUI.Label(new Rect(mx + 38, my + 384, mw - 76, 18), "Hit bullseyes & build streaks • Level up across 100 levels to Pro", _smallStyle);
+
             // Stage quick-pick.
             float bw = (mw - 92) / 3f;
             for (int i = 0; i < _rooms.Count; i++)
             {
                 int roomIdx = i;
                 bool active = i == CurrentRoomIndex;
-                UiButton(new Rect(mx + 38 + i * (bw + 8), my + 334, bw, 28), active ? $"[{_rooms[i].DisplayName}]" : _rooms[i].DisplayName, _buttonStyle, () => LoadRoom(roomIdx, _selectedMode));
+                UiButton(new Rect(mx + 38 + i * (bw + 8), my + 412, bw, 28), active ? $"[{_rooms[i].DisplayName}]" : _rooms[i].DisplayName, _buttonStyle, () => LoadRoom(roomIdx, _selectedMode));
             }
 
-            UiButton(new Rect(mx + 38, my + 378, mw - 76, 36), "Settings", _buttonStyle, () => OpenSettings(AppScreen.MainMenu));
+            UiButton(new Rect(mx + 38, my + 454, mw - 76, 36), "Settings", _buttonStyle, () => OpenSettings(AppScreen.MainMenu));
         }
 
         private void DrawPauseOverlay(float vw, float vh)
@@ -3526,7 +3843,7 @@ namespace BallKick.Game
         {
             DrawRect(new Rect(0, 0, vw, vh), new Color(0.06f, 0.05f, 0.04f, 0.62f));
             float mw = 520f;
-            float mh = 420f;
+            float mh = 456f;
             float mx = (vw - mw) * 0.5f;
             float my = (vh - mh) * 0.5f;
             DrawRect(new Rect(mx - 3, my - 3, mw + 6, mh + 6), Palette.HudAccentGold);
@@ -3578,9 +3895,12 @@ namespace BallKick.Game
                     Config.ResetTuningToDefaults();
                     if (World != null) World.ApplyBankPhysicsTuning(Config.BankPhysics);
                 });
+                int curLv = PlayerSkill != null ? PlayerSkill.Level : 1;
+                int curXp = PlayerSkill != null ? PlayerSkill.TotalXp : 0;
+                UiButton(new Rect(mx + 42, my + 358, mw - 84, 30), $"Reset Experience Level (Lv {curLv} • {curXp:N0} XP → Lv 1)", _buttonStyle, ResetSkillExperience);
             }
 
-            UiButton(new Rect(mx + 42, my + 366, mw - 84, 36), "Back", _buttonStyle, () => CurrentScreen = _settingsReturnScreen);
+            UiButton(new Rect(mx + 42, my + 402, mw - 84, 36), "Back", _buttonStyle, () => CurrentScreen = _settingsReturnScreen);
         }
     }
 }

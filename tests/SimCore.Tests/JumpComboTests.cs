@@ -65,4 +65,44 @@ public sealed class JumpComboTests
         Assert.Equal(midAirPos.Z, w.Ball.Position.Z, 3); // launched from mid-air position, not tee!
         Assert.True(w.Ball.Velocity.Magnitude > 18f);
     }
+
+    [Fact]
+    public void SpawnLiveBouncingBallSupportsMultipleBallsAndTargetsClosest()
+    {
+        var w = SimulationWorld.CreateLivingRoomDemo();
+        Assert.Equal(0, w.ActiveLiveBallCount);
+
+        // First spawn occupies primary Ball slot.
+        w.SpawnLiveBouncingBall(new SimVec3(0f, 1.0f, 0.5f), new SimVec3(-1.5f, 0f, 0f));
+        // Second and third spawns go into ExtraLiveBalls without overwriting the first.
+        w.SpawnLiveBouncingBall(new SimVec3(0f, 1.0f, 0.5f), new SimVec3(0.4f, 0f, 0.1f));
+        w.SpawnLiveBouncingBall(new SimVec3(0f, 1.0f, 0.5f), new SimVec3(2.2f, 0f, 0.2f));
+        Assert.Equal(3, w.ActiveLiveBallCount);
+        Assert.Equal(2, w.ExtraLiveBallCount);
+
+        // Stand next to the second ball (~X=0.4) and select closest.
+        var playerPos = new SimVec3(0.45f, 0f, 0.2f);
+        Assert.True(w.TrySelectClosestLiveBall(playerPos, maxRadiusMeters: 2.6f, out float dist));
+        Assert.True(dist < 0.8f);
+        Assert.True(w.Ball.Position.X > 0.0f && w.Ball.Position.X < 1.0f);
+        Assert.Equal(3, w.ActiveLiveBallCount); // previous primary kept alive as extra ball!
+
+        // Physics ticks move all active balls independently.
+        float primaryZBefore = w.Ball.Position.Z;
+        float extra0ZBefore = w.GetExtraLiveBall(0).Position.Z;
+        w.StepTicks(10);
+        Assert.True(w.Ball.Position.Z > primaryZBefore);
+        Assert.True(w.GetExtraLiveBall(0).Position.Z > extra0ZBefore);
+
+        // Extra ball cap evicts oldest cleanly.
+        for (int i = 0; i < SimulationWorld.MaxExtraLiveBalls + 3; i++)
+        {
+            w.SpawnLiveBouncingBall(new SimVec3(0.2f, 2.0f, 1.0f));
+        }
+        Assert.Equal(SimulationWorld.MaxExtraLiveBalls, w.ExtraLiveBallCount);
+
+        w.Reset();
+        Assert.Equal(0, w.ExtraLiveBallCount);
+        Assert.Equal(0, w.ActiveLiveBallCount);
+    }
 }

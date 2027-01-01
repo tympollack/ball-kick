@@ -192,10 +192,12 @@ namespace BallKick.SimCore.KickCharge
             maxHitstopTicks: 18,
             tiers: new[]
             {
-                new SkillCheckTierConfig(1, "POP!",      105, 1100, 62, 92, 3, 1, 10, ReleasePayloadKind.None),
-                new SkillCheckTierConfig(2, "SMACK!",    125,  940, 66, 90, 5, 2, 25, ReleasePayloadKind.BallisticDrive),
-                new SkillCheckTierConfig(3, "WHAM!",     150,  820, 70, 89, 7, 3, 45, ReleasePayloadKind.ArmoredHeavy),
-                new SkillCheckTierConfig(4, "KA-SMACK!", 180,  720, 74, 88, 9, 4, 70, ReleasePayloadKind.ExplosiveRelease),
+                // Snappy aerial/live-ball cadence so the first sweet spot lands near jump apex
+                // before player and ball drift apart.
+                new SkillCheckTierConfig(1, "POP!",      105,  620, 35, 78, 3, 1, 10, ReleasePayloadKind.None),
+                new SkillCheckTierConfig(2, "SMACK!",    125,  600, 42, 80, 5, 2, 25, ReleasePayloadKind.BallisticDrive),
+                new SkillCheckTierConfig(3, "WHAM!",     150,  560, 48, 82, 7, 3, 45, ReleasePayloadKind.ArmoredHeavy),
+                new SkillCheckTierConfig(4, "KA-SMACK!", 180,  540, 52, 82, 9, 4, 70, ReleasePayloadKind.ExplosiveRelease),
             });
     }
 
