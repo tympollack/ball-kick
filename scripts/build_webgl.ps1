@@ -51,5 +51,5 @@ node (Join-Path $PSScriptRoot "prepare_cf_pages.mjs")
 if ($LASTEXITCODE -ne 0) {
     throw "Cloudflare Pages packaging failed with exit code $LASTEXITCODE"
 }
-Write-Host "[build_webgl] Deploy Staging (Preview): npx wrangler pages deploy Builds/WebGL-cf --project-name ball-kick-web --branch staging  (https://staging.ball-kick-web.pages.dev)"
-Write-Host "[build_webgl] Deploy Production (main):   npx wrangler pages deploy Builds/WebGL-cf --project-name ball-kick-web --branch main     (https://ball-kick-web.pages.dev)"
+Write-Host "[build_webgl] Deploy Staging (Preview): npx wrangler pages deploy Builds/WebGL-cf --project-name ball-kick-web --branch staging  (https://ballkick-stag.sunshade.icu)"
+Write-Host "[build_webgl] Deploy Production (main):   npx wrangler pages deploy Builds/WebGL-cf --project-name ball-kick-web --branch main     (https://ballkick.sunshade.icu)"
