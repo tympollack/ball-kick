@@ -1,0 +1,111 @@
+{
+  "schema_version": "1.0.0",
+  "fixture_id": "living_room_and_backyard_props",
+  "mock_only": true,
+  "rooms": [
+    {
+      "room_id": "living_room_01",
+      "label": "Suburban Living Room",
+      "seed": 104729,
+      "props": [
+        {
+          "prop_id": "lr_lamp_ceramic",
+          "name": "Ceramic Floor Lamp",
+          "material": "ceramic",
+          "mass_g": 3200,
+          "restitution_pct": 25,
+          "shatter_impulse_ns": 14,
+          "replacement_cost_cents": 8500,
+          "position_cm": { "x": 180, "y": 0, "z": 310 }
+        },
+        {
+          "prop_id": "lr_coffee_table_glass",
+          "name": "Tempered Glass Coffee Table",
+          "material": "glass",
+          "mass_g": 18500,
+          "restitution_pct": 40,
+          "shatter_impulse_ns": 22,
+          "replacement_cost_cents": 24000,
+          "position_cm": { "x": 0, "y": 0, "z": 240 }
+        },
+        {
+          "prop_id": "lr_tv_flatscreen",
+          "name": "Living Room Flat-Screen TV",
+          "material": "electronics",
+          "mass_g": 14000,
+          "restitution_pct": 15,
+          "shatter_impulse_ns": 18,
+          "replacement_cost_cents": 69900,
+          "position_cm": { "x": 0, "y": 110, "z": 490 }
+        },
+        {
+          "prop_id": "lr_vase_heirloom",
+          "name": "Mantelpiece Heirloom Vase",
+          "material": "porcelain",
+          "mass_g": 1100,
+          "restitution_pct": 18,
+          "shatter_impulse_ns": 8,
+          "replacement_cost_cents": 42000,
+          "position_cm": { "x": -120, "y": 145, "z": 485 }
+        },
+        {
+          "prop_id": "lr_sofa_cushion_wall",
+          "name": "Sectional Sofa Bounce Back",
+          "material": "fabric",
+          "mass_g": 45000,
+          "restitution_pct": 78,
+          "shatter_impulse_ns": 999,
+          "replacement_cost_cents": 120000,
+          "position_cm": { "x": -220, "y": 0, "z": 180 }
+        }
+      ]
+    },
+    {
+      "room_id": "backyard_01",
+      "label": "Backyard Patio",
+      "seed": 221953,
+      "props": [
+        {
+          "prop_id": "by_flamingo_plastic",
+          "name": "Lawn Flamingo",
+          "material": "plastic",
+          "mass_g": 450,
+          "restitution_pct": 62,
+          "shatter_impulse_ns": 6,
+          "replacement_cost_cents": 1800,
+          "position_cm": { "x": 260, "y": 0, "z": 410 }
+        },
+        {
+          "prop_id": "by_greenhouse_pane",
+          "name": "Greenhouse Window Pane",
+          "material": "glass",
+          "mass_g": 4200,
+          "restitution_pct": 30,
+          "shatter_impulse_ns": 11,
+          "replacement_cost_cents": 13500,
+          "position_cm": { "x": -310, "y": 90, "z": 520 }
+        },
+        {
+          "prop_id": "by_ceramic_planter",
+          "name": "Terracotta Planter",
+          "material": "ceramic",
+          "mass_g": 6800,
+          "restitution_pct": 22,
+          "shatter_impulse_ns": 15,
+          "replacement_cost_cents": 6400,
+          "position_cm": { "x": 95, "y": 0, "z": 360 }
+        },
+        {
+          "prop_id": "by_patio_grill",
+          "name": "Charcoal Kettle Grill",
+          "material": "metal",
+          "mass_g": 16200,
+          "restitution_pct": 72,
+          "shatter_impulse_ns": 45,
+          "replacement_cost_cents": 29900,
+          "position_cm": { "x": 190, "y": 0, "z": 610 }
+        }
+      ]
+    }
+  ]
+}

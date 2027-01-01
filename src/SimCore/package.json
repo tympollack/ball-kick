@@ -1,0 +1,7 @@
+{
+  "name": "com.sunshade.ballkick.simcore",
+  "version": "0.1.0",
+  "displayName": "Ball-Kick SimCore",
+  "description": "Pure-C# deterministic simulation core for Ball-Kick with zero UnityEngine references.",
+  "unity": "6000.0"
+}

@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <!-- Keep dotnet build artifacts outside the Unity UPM package folder to prevent duplicate DLL collisions. -->
+    <BaseOutputPath>$(MSBuildThisFileDirectory)..\..\.dotnet-out\SimCore\bin\</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)..\..\.dotnet-out\SimCore\obj\</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>

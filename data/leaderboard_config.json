@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "1.0.0",
+  "resetUtcHour": 0,
+  "allowUnlimitedDropIns": 1,
+  "dailyCountedRunsCap": 0,
+  "antiSpikeMaxDamagePerRun": 25000,
+  "emptyBoardParScoreInt": 1200,
+  "maxVisibleBalls": 24,
+  "sceneHpScalePct": 100
+}

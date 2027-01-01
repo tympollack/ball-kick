@@ -1,0 +1,73 @@
+name: Ball-Kick CI
+
+on:
+  pull_request:
+    branches: [staging, main]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+  push:
+    branches: [staging, main]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+
+permissions:
+  contents: read
+
+jobs:
+  offline-sandbox-and-boundaries:
+    name: Offline Sandbox, Boundary Check & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Prepare zero-secret .env
+        run: cp .env.example .env
+
+      - name: Check SimCore engine boundary imports
+        run: node scripts/check_boundaries.mjs
+
+      - name: Validate offline mock sandbox fixtures
+        run: node scripts/seed_mock.mjs
+
+      - name: Run offline sandbox unit tests
+        run: node --test scripts/tests/*.test.mjs
+
+  simcore-dotnet:
+    name: Pure-C# SimCore Tests (when present)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check for .NET solution or SimCore project
+        id: detect
+        shell: bash
+        run: |
+          if find . -maxdepth 4 \( -name '*.sln' -o -name '*.csproj' \) | grep -q .; then
+            echo "has_dotnet=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_dotnet=false" >> "$GITHUB_OUTPUT"
+            echo "No .sln/.csproj detected yet (Pure-C# SimCore lands in TASK-BK-SIM-BOUNDARY)."
+          fi
+
+      - name: Setup .NET SDK
+        if: steps.detect.outputs.has_dotnet == 'true'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore, build, and test SimCore
+        if: steps.detect.outputs.has_dotnet == 'true'
+        env:
+          BALLKICK_MOCK_MODE: 'true'
+        run: dotnet test --configuration Release

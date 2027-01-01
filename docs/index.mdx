@@ -1,0 +1,21 @@
+---
+title: Ball-Kick Overview
+description: Single-verb physics destruction game built with pure-C# SimCore and a thin Unity client.
+---
+
+# Ball-Kick
+
+*Ball-Kick* is a single-verb physics destruction game where players charge a kick, ricochet through rooms, and chain-shatter props for score.
+
+## Design Pillars
+
+- **Single-verb mastery:** One charge-and-kick input drives stationary power shots, curve spin, and live-ball timing hits.
+- **Deterministic replay:** A pure-C# `SimCore` runs on a `1/60s` fixed timestep with whole-number seeds so ghost runs match across devices.
+- **Phygital step budget:** Daily movement feeds (`Health Connect`, `CMPedometer` / `HealthKit`) power optional world exploration allowances.
+- **Cloud-first assets:** All heavy media streams from Cloudflare R2 via `@digitalcanopy/assets` manifests with zero raw binaries in git.
+
+## Documentation Map
+
+- [Local Setup & Offline Sandbox](./setup.mdx) — Boot and test locally with `BALLKICK_MOCK_MODE=true`.
+- [ADR 0001: Game Engine Selection](./adr/0001-game-engine.md) — Why Unity + pure-C# `SimCore` is locked.
+- [What's New](./whats-new/index.mdx) — Release notes and bootstrap milestones.

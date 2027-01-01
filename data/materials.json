@@ -1,0 +1,8 @@
+{
+  "schemaVersion": "1.0.0",
+  "wallRestitutionPct": 72,
+  "floorFrictionPct": 22,
+  "linearDragPctPerSec": 18,
+  "angularDragPctPerSec": 65,
+  "restSpeedThresholdCmPerSec": 45
+}
