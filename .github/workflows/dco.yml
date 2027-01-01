@@ -32,7 +32,7 @@ jobs:
           fi
 
           MISSING=0
-          COMMITS=$(git rev-list "${BASE_SHA}..${HEAD_SHA}")
+          COMMITS=$(git rev-list --no-merges "${BASE_SHA}..${HEAD_SHA}")
           if [ -z "$COMMITS" ]; then
             echo "No PR commits in range."
             exit 0
