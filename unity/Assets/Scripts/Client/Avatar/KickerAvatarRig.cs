@@ -208,7 +208,15 @@ namespace BallKick.Game.Client.Avatar
 
         private Material CreateMat(string name, Color color, Shader shader)
         {
-            var mat = new Material(shader) { name = name };
+            Material template = Resources.Load<Material>("BallKickLit");
+            Shader resolved = shader ?? template?.shader
+                ?? Shader.Find("Universal Render Pipeline/Lit")
+                ?? Shader.Find("Standard")
+                ?? Shader.Find("Legacy Shaders/Diffuse")
+                ?? Shader.Find("Sprites/Default");
+            var mat = template != null
+                ? new Material(template) { name = name }
+                : new Material(resolved) { name = name };
             if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", color);
             if (mat.HasProperty("_Color")) mat.SetColor("_Color", color);
             if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0.32f);

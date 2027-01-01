@@ -190,6 +190,11 @@ namespace BallKick.Game
         private float _toastTimer;
         private Shader _litShader;
         private Shader _unlitShader;
+        private Material _litMatTemplate;
+        private Material _litTransparentMatTemplate;
+        private Material _litEmissiveMatTemplate;
+        private Material _litTransparentEmissiveMatTemplate;
+        private Material _unlitMatTemplate;
 
         private GUIStyle _headerStyle;
         private GUIStyle _valueStyle;
@@ -383,8 +388,7 @@ namespace BallKick.Game
         private void Awake()
         {
             TouchControlsVisible = Application.isMobilePlatform || Application.platform == RuntimePlatform.WebGLPlayer || Touchscreen.current != null;
-            _litShader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
-            _unlitShader = Shader.Find("Universal Render Pipeline/Unlit") ?? _litShader;
+            LoadRuntimeShaderTemplates();
             _mockModeEnabled = IsMockModeOptedIn();
 
             if (!_mockModeEnabled)
@@ -1257,9 +1261,49 @@ namespace BallKick.Game
             }
         }
 
+        private void LoadRuntimeShaderTemplates()
+        {
+            // Resources/ templates prevent Unity from stripping URP shaders & variants in WebGL/mobile builds.
+            _litMatTemplate = Resources.Load<Material>("BallKickLit");
+            _litTransparentMatTemplate = Resources.Load<Material>("BallKickLitTransparent");
+            _litEmissiveMatTemplate = Resources.Load<Material>("BallKickLitEmissive");
+            _litTransparentEmissiveMatTemplate = Resources.Load<Material>("BallKickLitTransparentEmissive");
+            _unlitMatTemplate = Resources.Load<Material>("BallKickUnlit");
+
+            _litShader = _litMatTemplate != null ? _litMatTemplate.shader : null;
+            if (_litShader == null)
+            {
+                _litShader = Shader.Find("Universal Render Pipeline/Lit")
+                    ?? Shader.Find("Standard")
+                    ?? Shader.Find("Legacy Shaders/Diffuse")
+                    ?? GetPrimitiveFallbackShader();
+            }
+
+            _unlitShader = _unlitMatTemplate != null ? _unlitMatTemplate.shader : null;
+            if (_unlitShader == null)
+            {
+                _unlitShader = Shader.Find("Universal Render Pipeline/Unlit") ?? _litShader;
+            }
+        }
+
+        private static Shader GetPrimitiveFallbackShader()
+        {
+            var probe = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var shader = probe.GetComponent<Renderer>()?.sharedMaterial?.shader;
+            Destroy(probe);
+            return shader ?? Shader.Find("Sprites/Default");
+        }
+
         private Material MakeLitMat(string name, Color color, float smoothness = 0.25f, float metallic = 0f, bool transparent = false, Color? emission = null, bool roomScoped = false)
         {
-            var mat = new Material(_litShader) { name = name };
+            Material template = transparent
+                ? (emission.HasValue ? (_litTransparentEmissiveMatTemplate ?? _litTransparentMatTemplate) : _litTransparentMatTemplate)
+                : (emission.HasValue ? (_litEmissiveMatTemplate ?? _litMatTemplate) : _litMatTemplate);
+
+            if (_litShader == null) LoadRuntimeShaderTemplates();
+            var mat = template != null
+                ? new Material(template) { name = name }
+                : new Material(_litShader) { name = name };
             if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", color);
             if (mat.HasProperty("_Color")) mat.SetColor("_Color", color);
             if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", smoothness);
@@ -1289,7 +1333,10 @@ namespace BallKick.Game
 
         private Material MakeUnlitMat(string name, Color color, bool roomScoped = false)
         {
-            var mat = new Material(_unlitShader) { name = name };
+            if (_unlitShader == null) LoadRuntimeShaderTemplates();
+            var mat = _unlitMatTemplate != null
+                ? new Material(_unlitMatTemplate) { name = name }
+                : new Material(_unlitShader) { name = name };
             if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", color);
             if (mat.HasProperty("_Color")) mat.SetColor("_Color", color);
             (roomScoped ? _roomMaterials : _runtimeMaterials).Add(mat);
