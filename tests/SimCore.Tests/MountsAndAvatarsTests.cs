@@ -62,6 +62,20 @@ namespace BallKick.SimCore.Tests
             TraversalStepResult chaseRes = ctrl.AdvanceDistance(0, isIndoors: false, inActivePlayZone: false, isChaseActive: true);
             Assert.True(chaseRes.EmittedPuffDismounted);
             Assert.Equal(TraversalMode.OnFoot, chaseRes.Mode);
+
+            // Crossing into a restricted active play zone dismounts and enforces zone rules.
+            Assert.True(ctrl.TrySummonMount(new MountDescriptor("kick_scooter", true), 300, false, false, false));
+            TraversalStepResult zoneRes = ctrl.AdvanceDistance(80, isIndoors: false, inActivePlayZone: true, isChaseActive: false);
+            Assert.True(zoneRes.EmittedPuffDismounted);
+            Assert.Equal(TraversalMode.OnFoot, zoneRes.Mode);
+            Assert.Equal(1, zoneRes.StepsConsumedInt);
+
+            // Default parameterless controller initializes TraversalConfig.Default cleanly (no div-by-zero).
+            var defaultCtrl = new TraversalModeController();
+            Assert.Equal(1, defaultCtrl.AdvanceDistance(75, isIndoors: false, inActivePlayZone: true, isChaseActive: false).StepsConsumedInt);
+            Assert.False(defaultCtrl.TrySummonMount(new MountDescriptor("kick_scooter", true), 100, false, false, false));
+            Assert.True(defaultCtrl.TrySummonMount(new MountDescriptor("kick_scooter", true), 350, false, false, false));
+            Assert.True(defaultCtrl.HandleKickPressed());
         }
 
         [Fact]
@@ -97,6 +111,16 @@ namespace BallKick.SimCore.Tests
             Assert.Equal("Cosmetic Only — Same Speed", snap.ParityBadgeText);
             Assert.True(snap.OpensExternalWebRoute);
             Assert.Equal(1000000, snap.BuyoutShowcaseShtPriceInt);
+
+            // Equipping two copies of the same catalog item preserves exact edition identity.
+            var dragon2 = new ClosetInventoryEntry("i2b", "purple_dragon_mount", CosmeticSlotType.Mount, 2, 10, BindingScope.AccountSoulbound, "", "auction", "0xdef456", movementParityLocked: true);
+            closet.GrantEntry(dragon2);
+            Assert.True(closet.TryEquip("av_a", CosmeticSlotType.Mount, "i2b").Allowed);
+            Assert.Equal("i2b", closet.GetOrCreateLoadout("av_a").GetEquippedInstanceId(CosmeticSlotType.Mount));
+            ClosetInventoryEntry? resolved = closet.ResolveEquippedEntry("av_a", CosmeticSlotType.Mount);
+            Assert.NotNull(resolved);
+            Assert.Equal(2, resolved!.EditionSerialInt);
+            Assert.Equal("0xdef456", resolved.ProvenanceHash);
         }
 
         [Fact]

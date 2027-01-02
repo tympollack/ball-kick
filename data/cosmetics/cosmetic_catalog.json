@@ -29,6 +29,58 @@
       "buyoutShowcaseShtPriceInt": 0
     },
     {
+      "itemId": "wooden_pony",
+      "slotType": "mount",
+      "displayName": "Wooden Pony",
+      "bindingScope": "account_shared",
+      "movementParityLocked": true,
+      "lootBoxAllowed": false,
+      "batchSizeInt": 0,
+      "checkoutChannel": "starter_unlock",
+      "openingFloorUsdCentsInt": 0,
+      "buyoutShowcaseUsdCentsInt": 0,
+      "buyoutShowcaseShtPriceInt": 0
+    },
+    {
+      "itemId": "sparkle_unicorn",
+      "slotType": "mount",
+      "displayName": "Sparkle Unicorn",
+      "bindingScope": "account_shared",
+      "movementParityLocked": true,
+      "lootBoxAllowed": false,
+      "batchSizeInt": 0,
+      "checkoutChannel": "starter_unlock",
+      "openingFloorUsdCentsInt": 0,
+      "buyoutShowcaseUsdCentsInt": 0,
+      "buyoutShowcaseShtPriceInt": 0
+    },
+    {
+      "itemId": "cardboard_rocket",
+      "slotType": "mount",
+      "displayName": "Cardboard Rocket",
+      "bindingScope": "account_shared",
+      "movementParityLocked": true,
+      "lootBoxAllowed": false,
+      "batchSizeInt": 0,
+      "checkoutChannel": "starter_unlock",
+      "openingFloorUsdCentsInt": 0,
+      "buyoutShowcaseUsdCentsInt": 0,
+      "buyoutShowcaseShtPriceInt": 0
+    },
+    {
+      "itemId": "wheelie_checker_slate",
+      "slotType": "wheelie_shoe",
+      "displayName": "Checker Slate Wheelies",
+      "bindingScope": "account_shared",
+      "movementParityLocked": true,
+      "lootBoxAllowed": false,
+      "batchSizeInt": 0,
+      "checkoutChannel": "starter_unlock",
+      "openingFloorUsdCentsInt": 0,
+      "buyoutShowcaseUsdCentsInt": 0,
+      "buyoutShowcaseShtPriceInt": 0
+    },
+    {
       "itemId": "purple_dragon_mount",
       "slotType": "mount",
       "displayName": "Purple Dragon Mount",

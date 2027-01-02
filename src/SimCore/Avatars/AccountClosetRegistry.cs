@@ -69,13 +69,16 @@ namespace BallKick.SimCore.Avatars
 
     public sealed class AvatarLoadout
     {
+        private readonly Dictionary<CosmeticSlotType, string> _equippedInstanceIds =
+            new Dictionary<CosmeticSlotType, string>();
+
         public string BallSkinId { get; set; } = "default_ball";
         public string MountSkinId { get; set; } = "kick_scooter";
         public string WheelieShoeId { get; set; } = "wheelie_classic_red";
         public string HandRigId { get; set; } = "default_hands";
         public string TitleBadgeId { get; set; } = string.Empty;
 
-        public void SetSlot(CosmeticSlotType slot, string itemId)
+        public void SetSlot(CosmeticSlotType slot, string itemId, string instanceId = "")
         {
             switch (slot)
             {
@@ -85,7 +88,14 @@ namespace BallKick.SimCore.Avatars
                 case CosmeticSlotType.HandRig: HandRigId = itemId; break;
                 case CosmeticSlotType.TitleBadge: TitleBadgeId = itemId; break;
             }
+            if (!string.IsNullOrEmpty(instanceId))
+            {
+                _equippedInstanceIds[slot] = instanceId;
+            }
         }
+
+        public string? GetEquippedInstanceId(CosmeticSlotType slot) =>
+            _equippedInstanceIds.TryGetValue(slot, out string? id) ? id : null;
     }
 
     public readonly struct BindingDecision
@@ -175,8 +185,15 @@ namespace BallKick.SimCore.Avatars
             BindingDecision decision = BindingPolicyEvaluator.CanEquip(entry, avatarId, slot);
             if (!decision.Allowed) return decision;
 
-            GetOrCreateLoadout(avatarId).SetSlot(slot, entry.ItemId);
+            GetOrCreateLoadout(avatarId).SetSlot(slot, entry.ItemId, entry.InstanceId);
             return decision;
+        }
+
+        public ClosetInventoryEntry? ResolveEquippedEntry(string avatarId, CosmeticSlotType slot)
+        {
+            string? instanceId = GetOrCreateLoadout(avatarId).GetEquippedInstanceId(slot);
+            if (string.IsNullOrEmpty(instanceId)) return null;
+            return _entries.TryGetValue(instanceId, out ClosetInventoryEntry? entry) ? entry : null;
         }
 
         public BindingDecision TryTransfer(string instanceId)

@@ -254,7 +254,8 @@ export function validateDataDirectory(dataDir) {
     }
   }
 
-  // Validate cosmetic catalog & Purple Dragon prestige mount configs.
+  // Validate cosmetic catalog & Purple Dragon prestige mount configs + starterCatalogIds parity.
+  const catalogById = new Map();
   for (const rel of ['cosmetics/cosmetic_catalog.json', 'cosmetics/purple_dragon_mount.json']) {
     try {
       const full = resolve(dataDir, rel);
@@ -264,9 +265,27 @@ export function validateDataDirectory(dataDir) {
       const parsed = JSON.parse(raw);
       errors.push(...validateIntegerConfigObject(parsed, rel));
       errors.push(...validateCosmeticSchema(parsed, rel));
+      if (rel === 'cosmetics/cosmetic_catalog.json' && Array.isArray(parsed.items)) {
+        for (const item of parsed.items) catalogById.set(item.itemId, item);
+      }
     } catch (err) {
       errors.push(`${rel}: ${err.message}`);
     }
+  }
+  try {
+    const ma = JSON.parse(readFileSync(resolve(dataDir, 'mounts_and_avatars.json'), 'utf8'));
+    for (const [section, expectedSlot] of [['wheelieShoes', 'wheelie_shoe'], ['puffMount', 'mount']]) {
+      for (const id of ma[section]?.starterCatalogIds ?? []) {
+        const entry = catalogById.get(id);
+        if (!entry) {
+          errors.push(`mounts_and_avatars.json: ${section}.starterCatalogIds references missing catalog item "${id}"`);
+        } else if (entry.slotType !== expectedSlot) {
+          errors.push(`mounts_and_avatars.json: "${id}" has slotType "${entry.slotType}" (expected "${expectedSlot}")`);
+        }
+      }
+    }
+  } catch (err) {
+    errors.push(`mounts_and_avatars.json: cross-file starter validation failed (${err.message})`);
   }
 
   // Validate Magic 8-Ball skin config when present.

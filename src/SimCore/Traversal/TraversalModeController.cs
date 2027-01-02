@@ -27,6 +27,8 @@ namespace BallKick.SimCore.Traversal
         public int CmPerStepConsumedInt { get; }
         public bool DrainOnlyInsideActivePlayZone { get; }
 
+        public static TraversalConfig Default => new TraversalConfig(wheelieCruiseSpeedPct: 135);
+
         public TraversalConfig(
             int wheelieCruiseSpeedPct = 135,
             bool wheelieAllowIndoors = false,
@@ -114,7 +116,7 @@ namespace BallKick.SimCore.Traversal
 
         public TraversalModeController(TraversalConfig? config = null)
         {
-            Config = config ?? new TraversalConfig();
+            Config = config ?? TraversalConfig.Default;
         }
 
         public bool TryToggleWheelie(bool isIndoors, bool inActivePlayZone)
@@ -213,6 +215,20 @@ namespace BallKick.SimCore.Traversal
             {
                 Mode = TraversalMode.OnFoot;
                 emittedPuffDismount = true;
+            }
+
+            if (inActivePlayZone)
+            {
+                if (Mode == TraversalMode.PuffMounted && !Config.PuffAllowInActivePlayZone)
+                {
+                    Mode = TraversalMode.OnFoot;
+                    emittedPuffDismount = true;
+                }
+                else if (Mode == TraversalMode.WheelieGlide && !Config.WheelieAllowInActivePlayZone)
+                {
+                    Mode = TraversalMode.OnFoot;
+                    emittedSqueakStop = true;
+                }
             }
 
             int safeDist = distanceCmInt > 0 ? distanceCmInt : 0;
