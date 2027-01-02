@@ -1,0 +1,50 @@
+{
+  "wheelieShoes": {
+    "countsAsStepsUsed": false,
+    "allowIndoors": false,
+    "allowInActivePlayZone": true,
+    "cruiseSpeedPct": 135,
+    "autoStopOnIndoorEntry": true,
+    "starterCatalogIds": ["wheelie_classic_red", "wheelie_checker_slate"]
+  },
+  "puffMount": {
+    "countsAsStepsUsed": false,
+    "allowIndoors": false,
+    "allowInActivePlayZone": false,
+    "allowMountsDuringChase": false,
+    "chaseMountSpeedPct": 100,
+    "mountTriggerHoldMs": 350,
+    "puffTransitionMs": 220,
+    "cruiseSpeedPct": 160,
+    "autoDismountOnKickPress": true,
+    "starterCatalogIds": ["kick_scooter", "skateboard", "wooden_pony", "sparkle_unicorn", "cardboard_rocket"]
+  },
+  "onFootStepMeter": {
+    "cmPerStepConsumedInt": 75,
+    "drainOnlyInsideActivePlayZone": true,
+    "allowZeroStepFreeKicking": true,
+    "allowZeroStepReturnToHub": true
+  },
+  "stepBonusFromLevels": {
+    "enabled": true,
+    "stackAcrossAvatars": true,
+    "maxBonusStepsFromLevelsPerDayInt": 5000,
+    "maxDailyRolloverBonusStepsInt": 1500,
+    "levelBonusLookup": [
+      { "minLevelInt": 1, "maxLevelInt": 5, "bonusStepsPerDayInt": 250 },
+      { "minLevelInt": 6, "maxLevelInt": 15, "bonusStepsPerDayInt": 400 },
+      { "minLevelInt": 16, "maxLevelInt": 30, "bonusStepsPerDayInt": 550 },
+      { "minLevelInt": 31, "maxLevelInt": 99, "bonusStepsPerDayInt": 700 },
+      { "minLevelInt": 100, "maxLevelInt": 999, "bonusStepsPerDayInt": 850 }
+    ]
+  },
+  "multiAvatar": {
+    "maxAvatarsPerAccountInt": 6,
+    "starterUnlockedSlotsInt": 2,
+    "sharedAccountCosmeticCloset": true,
+    "xpPerRegularModeClearInt": 250,
+    "xpPerLevelBaseInt": 500,
+    "xpPerLevelStepInt": 150,
+    "maxLevelInt": 125
+  }
+}

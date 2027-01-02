@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "lootBoxAllowed": false,
+  "items": [
+    {
+      "itemId": "kick_scooter",
+      "slotType": "mount",
+      "displayName": "Starter Kick Scooter",
+      "bindingScope": "account_shared",
+      "movementParityLocked": true,
+      "lootBoxAllowed": false,
+      "batchSizeInt": 0,
+      "checkoutChannel": "starter_unlock",
+      "openingFloorUsdCentsInt": 0,
+      "buyoutShowcaseUsdCentsInt": 0,
+      "buyoutShowcaseShtPriceInt": 0
+    },
+    {
+      "itemId": "skateboard",
+      "slotType": "mount",
+      "displayName": "Backyard Cruiser Board",
+      "bindingScope": "account_shared",
+      "movementParityLocked": true,
+      "lootBoxAllowed": false,
+      "batchSizeInt": 0,
+      "checkoutChannel": "starter_unlock",
+      "openingFloorUsdCentsInt": 0,
+      "buyoutShowcaseUsdCentsInt": 0,
+      "buyoutShowcaseShtPriceInt": 0
+    },
+    {
+      "itemId": "purple_dragon_mount",
+      "slotType": "mount",
+      "displayName": "Purple Dragon Mount",
+      "bindingScope": "account_soulbound",
+      "movementParityLocked": true,
+      "lootBoxAllowed": false,
+      "batchSizeInt": 10,
+      "auctionDurationHoursInt": 72,
+      "antiSnipeExtendSecondsInt": 300,
+      "openingFloorUsdCentsInt": 10000,
+      "buyoutShowcaseUsdCentsInt": 100000,
+      "buyoutShowcaseShtPriceInt": 1000000,
+      "checkoutChannel": "web_makerverse_only"
+    },
+    {
+      "itemId": "wheelie_classic_red",
+      "slotType": "wheelie_shoe",
+      "displayName": "Classic Red Wheelies",
+      "bindingScope": "account_shared",
+      "movementParityLocked": true,
+      "lootBoxAllowed": false,
+      "batchSizeInt": 0,
+      "checkoutChannel": "starter_unlock",
+      "openingFloorUsdCentsInt": 0,
+      "buyoutShowcaseUsdCentsInt": 0,
+      "buyoutShowcaseShtPriceInt": 0
+    },
+    {
+      "itemId": "founder_kicker_badge",
+      "slotType": "title_badge",
+      "displayName": "Day-One Kicker Crest",
+      "bindingScope": "avatar_soulbound",
+      "movementParityLocked": true,
+      "lootBoxAllowed": false,
+      "batchSizeInt": 0,
+      "checkoutChannel": "milestone_grant",
+      "openingFloorUsdCentsInt": 0,
+      "buyoutShowcaseUsdCentsInt": 0,
+      "buyoutShowcaseShtPriceInt": 0
+    }
+  ]
+}
