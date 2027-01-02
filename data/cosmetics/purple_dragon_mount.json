@@ -1,0 +1,17 @@
+{
+  "itemId": "purple_dragon_mount",
+  "slotType": "mount",
+  "displayName": "Purple Dragon Mount",
+  "bindingScope": "account_soulbound",
+  "movementParityLocked": true,
+  "lootBoxAllowed": false,
+  "puffAccentHex": "#8B5CF6",
+  "wingFlapSfxKey": "sfx_mount_dragon_flap",
+  "batchSizeInt": 10,
+  "auctionDurationHoursInt": 72,
+  "antiSnipeExtendSecondsInt": 300,
+  "openingFloorUsdCentsInt": 10000,
+  "buyoutShowcaseUsdCentsInt": 100000,
+  "buyoutShowcaseShtPriceInt": 1000000,
+  "checkoutChannel": "web_makerverse_only"
+}

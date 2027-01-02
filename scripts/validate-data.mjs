@@ -8,6 +8,7 @@ const INTEGER_CONFIG_FILES = [
   'dev_overlay_config.json',
   'leaderboard_config.json',
   'environment_damage.json',
+  'mounts_and_avatars.json',
 ];
 
 function collectFloatViolations(value, path, violations) {
@@ -152,6 +153,67 @@ export function validateAchievementsSchema(cfg, fileName = 'achievements.json') 
   return errors;
 }
 
+const ALLOWED_BINDING_SCOPES = new Set(['account_shared', 'account_soulbound', 'avatar_soulbound']);
+
+export function validateMountsAvatarsSchema(cfg, fileName = 'mounts_and_avatars.json') {
+  const errors = [];
+  if (!cfg || typeof cfg !== 'object') return [`${fileName}: root must be an object`];
+  for (const key of ['wheelieShoes', 'puffMount', 'onFootStepMeter', 'stepBonusFromLevels', 'multiAvatar']) {
+    if (!cfg[key] || typeof cfg[key] !== 'object') errors.push(`${fileName}: missing required key "${key}"`);
+  }
+  if (cfg.multiAvatar && 'oneRankedEntryPerAccountPerDailyBucket' in cfg.multiAvatar) {
+    errors.push(`${fileName}: forbidden ranked cap key oneRankedEntryPerAccountPerDailyBucket (casual Daily Events policy)`);
+  }
+  if (cfg.puffMount && cfg.puffMount.countsAsStepsUsed !== false) {
+    errors.push(`${fileName}: puffMount.countsAsStepsUsed must be false`);
+  }
+  if (cfg.wheelieShoes && cfg.wheelieShoes.countsAsStepsUsed !== false) {
+    errors.push(`${fileName}: wheelieShoes.countsAsStepsUsed must be false`);
+  }
+  if (cfg.onFootStepMeter && cfg.onFootStepMeter.cmPerStepConsumedInt < 1) {
+    errors.push(`${fileName}: onFootStepMeter.cmPerStepConsumedInt must be >= 1`);
+  }
+  const tiers = cfg.stepBonusFromLevels?.levelBonusLookup;
+  if (!Array.isArray(tiers) || tiers.length === 0) {
+    errors.push(`${fileName}: stepBonusFromLevels.levelBonusLookup must be a non-empty array`);
+  } else {
+    let expectedMin = 1;
+    for (const t of tiers) {
+      if (t.minLevelInt !== expectedMin) {
+        errors.push(`${fileName}: levelBonusLookup gap/overlap at minLevelInt=${t.minLevelInt} (expected ${expectedMin})`);
+      }
+      if (t.maxLevelInt < t.minLevelInt) {
+        errors.push(`${fileName}: levelBonusLookup inverted range ${t.minLevelInt}..${t.maxLevelInt}`);
+      }
+      if (t.bonusStepsPerDayInt < 0) {
+        errors.push(`${fileName}: levelBonusLookup negative bonusStepsPerDayInt at level ${t.minLevelInt}`);
+      }
+      expectedMin = t.maxLevelInt + 1;
+    }
+  }
+  return errors;
+}
+
+export function validateCosmeticSchema(cfg, fileName = 'cosmetics') {
+  const errors = [];
+  if (!cfg || typeof cfg !== 'object') return [`${fileName}: root must be an object`];
+  if (cfg.lootBoxAllowed === true) errors.push(`${fileName}: lootBoxAllowed must be false`);
+  const items = Array.isArray(cfg.items) ? cfg.items : [cfg];
+  for (const item of items) {
+    if (!item.itemId) errors.push(`${fileName}: item missing itemId`);
+    if (!ALLOWED_BINDING_SCOPES.has(item.bindingScope)) {
+      errors.push(`${fileName}: "${item.itemId}" has invalid bindingScope "${item.bindingScope}"`);
+    }
+    if (item.lootBoxAllowed === true) {
+      errors.push(`${fileName}: "${item.itemId}" lootBoxAllowed must be false`);
+    }
+    if (item.movementParityLocked === true && 'cruiseSpeedPctOverride' in item) {
+      errors.push(`${fileName}: "${item.itemId}" is parity-locked and cannot specify cruiseSpeedPctOverride`);
+    }
+  }
+  return errors;
+}
+
 export function validateIntegerConfigObject(data, fileName) {
   const violations = [];
   collectFloatViolations(data, fileName, violations);
@@ -166,6 +228,7 @@ export function validateDataDirectory(dataDir) {
     'dev_overlay_config.json': ['camera', 'tabs'],
     'leaderboard_config.json': ['resetUtcHour', 'allowUnlimitedDropIns', 'antiSpikeMaxDamagePerRun', 'emptyBoardParScoreInt', 'maxVisibleBalls', 'sceneHpScalePct'],
     'environment_damage.json': ['clusterRadiusCm', 'maxMarksPerRoom', 'minImpactSpeedCmPerSec', 'modifierDamagePct', 'surfaces'],
+    'mounts_and_avatars.json': ['wheelieShoes', 'puffMount', 'onFootStepMeter', 'stepBonusFromLevels', 'multiAvatar'],
   };
 
   for (const fileName of INTEGER_CONFIG_FILES) {
@@ -186,6 +249,43 @@ export function validateDataDirectory(dataDir) {
     if (fileName === 'kick_charge_and_skill_check.json') {
       errors.push(...validateKickChargeSchema(parsed, fileName));
     }
+    if (fileName === 'mounts_and_avatars.json') {
+      errors.push(...validateMountsAvatarsSchema(parsed, fileName));
+    }
+  }
+
+  // Validate cosmetic catalog & Purple Dragon prestige mount configs + starterCatalogIds parity.
+  const catalogById = new Map();
+  for (const rel of ['cosmetics/cosmetic_catalog.json', 'cosmetics/purple_dragon_mount.json']) {
+    try {
+      const full = resolve(dataDir, rel);
+      const raw = readFileSync(full, 'utf8');
+      const dec = raw.match(/(?<!["\w])(-?\d+\.\d+)(?!["\w])/);
+      if (dec) errors.push(`${rel}: raw decimal literal detected (${dec[1]})`);
+      const parsed = JSON.parse(raw);
+      errors.push(...validateIntegerConfigObject(parsed, rel));
+      errors.push(...validateCosmeticSchema(parsed, rel));
+      if (rel === 'cosmetics/cosmetic_catalog.json' && Array.isArray(parsed.items)) {
+        for (const item of parsed.items) catalogById.set(item.itemId, item);
+      }
+    } catch (err) {
+      errors.push(`${rel}: ${err.message}`);
+    }
+  }
+  try {
+    const ma = JSON.parse(readFileSync(resolve(dataDir, 'mounts_and_avatars.json'), 'utf8'));
+    for (const [section, expectedSlot] of [['wheelieShoes', 'wheelie_shoe'], ['puffMount', 'mount']]) {
+      for (const id of ma[section]?.starterCatalogIds ?? []) {
+        const entry = catalogById.get(id);
+        if (!entry) {
+          errors.push(`mounts_and_avatars.json: ${section}.starterCatalogIds references missing catalog item "${id}"`);
+        } else if (entry.slotType !== expectedSlot) {
+          errors.push(`mounts_and_avatars.json: "${id}" has slotType "${entry.slotType}" (expected "${expectedSlot}")`);
+        }
+      }
+    }
+  } catch (err) {
+    errors.push(`mounts_and_avatars.json: cross-file starter validation failed (${err.message})`);
   }
 
   // Validate Magic 8-Ball skin config when present.
