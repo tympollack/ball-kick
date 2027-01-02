@@ -23,7 +23,7 @@ fi
 
 COUNT=0
 while IFS= read -r -d '' file; do
-  rel="${file#"$PACK_DIR"/}"
+  rel="${file#"${PACK_DIR%/}/"}"
   rel="${rel#./}"
   key="${R2_PREFIX}/${rel}"
   COUNT=$((COUNT + 1))
@@ -32,7 +32,7 @@ while IFS= read -r -d '' file; do
     echo "[dry-run] r2://${R2_BUCKET}/${key} (Cache-Control: public, max-age=31536000, immutable; CORS: *)"
   else
     npx wrangler r2 object put "${R2_BUCKET}/${key}" \
-      --file "$file" \
+      --remote --file "$file" \
       --cache-control "public, max-age=31536000, immutable" \
       --content-disposition "inline"
     echo "[uploaded] https://cdn.sunshade.icu/${key}"

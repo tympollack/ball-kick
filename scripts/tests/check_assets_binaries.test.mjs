@@ -25,6 +25,13 @@ test('check_assets_binaries catches forbidden and oversized binaries and prints 
     const msg = formatViolationHelp(violations);
     assert.match(msg, /sync-assets-r2\.sh/);
     assert.match(msg, /asset-taxonomy\.md/);
+
+    // Indexed blob size overrides smaller working tree copy, and absent forbidden file still caught.
+    const stagedSizes = new Map([['tiny.png', MAX_PLACEHOLDER_BYTES + 1]]);
+    const stagedViolations = checkBinaryCandidates(['missing.wav', 'tiny.png'], dir, new Set(), stagedSizes);
+    assert.equal(stagedViolations.length, 2);
+    assert.equal(stagedViolations[0].file, 'missing.wav');
+    assert.equal(stagedViolations[1].file, 'tiny.png');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

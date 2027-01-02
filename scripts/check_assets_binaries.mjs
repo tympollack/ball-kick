@@ -25,7 +25,7 @@ export const ALWAYS_FORBIDDEN_EXTS = new Set([
 export const SIZE_CAPPED_EXTS = new Set(['.png', '.glb']);
 export const MAX_PLACEHOLDER_BYTES = 64 * 1024; // 64 KiB max for whitelisted tiny placeholders
 
-export function checkBinaryCandidates(files, rootDir = process.cwd(), allowlist = new Set()) {
+export function checkBinaryCandidates(files, rootDir = process.cwd(), allowlist = new Set(), sizeByFile = null) {
   const violations = [];
   for (const rel of files) {
     const norm = rel.replace(/\\/g, '/');
@@ -34,9 +34,15 @@ export function checkBinaryCandidates(files, rootDir = process.cwd(), allowlist 
     const isSizeCapped = SIZE_CAPPED_EXTS.has(ext);
     if (!isForbidden && !isSizeCapped) continue;
 
-    const fullPath = resolve(rootDir, norm);
-    if (!existsSync(fullPath)) continue;
-    const bytes = statSync(fullPath).size;
+    let bytes = 0;
+    if (sizeByFile && sizeByFile.has(norm)) {
+      bytes = sizeByFile.get(norm);
+    } else {
+      const fullPath = resolve(rootDir, norm);
+      if (existsSync(fullPath)) {
+        bytes = statSync(fullPath).size;
+      }
+    }
 
     if (isForbidden) {
       violations.push({
@@ -65,15 +71,42 @@ export function formatViolationHelp(violations) {
   return lines.join('\n');
 }
 
+function readStagedFilesAndSizes() {
+  const raw = execFileSync('git', ['ls-files', '--stage', '-z'], { encoding: 'utf8' });
+  const records = raw.split('\0').filter(Boolean);
+  const files = [];
+  const oids = [];
+  for (const rec of records) {
+    const tabIdx = rec.indexOf('\t');
+    if (tabIdx < 0) continue;
+    const meta = rec.slice(0, tabIdx).split(/\s+/);
+    const path = rec.slice(tabIdx + 1).replace(/\\/g, '/');
+    const oid = meta[1];
+    files.push(path);
+    oids.push(oid);
+  }
+  const sizeByFile = new Map();
+  if (oids.length > 0) {
+    const out = execFileSync('git', ['cat-file', '--batch-check=%(objectsize)'], {
+      input: `${oids.join('\n')}\n`,
+      encoding: 'utf8',
+    });
+    const sizes = out.split(/\r?\n/);
+    for (let i = 0; i < files.length; i++) {
+      const parsed = Number.parseInt(sizes[i] ?? '0', 10);
+      sizeByFile.set(files[i], Number.isFinite(parsed) ? parsed : 0);
+    }
+  }
+  return { files, sizeByFile };
+}
+
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
 if (isMain) {
-  const tracked = execFileSync('git', ['ls-files'], { encoding: 'utf8' })
-    .split(/\r?\n/)
-    .filter(Boolean);
-  const violations = checkBinaryCandidates(tracked, process.cwd());
+  const { files, sizeByFile } = readStagedFilesAndSizes();
+  const violations = checkBinaryCandidates(files, process.cwd(), new Set(), sizeByFile);
   if (violations.length > 0) {
     console.error(formatViolationHelp(violations));
     process.exit(1);
   }
-  console.log(`[check_assets_binaries] OK (${tracked.length} tracked files checked, zero disallowed binaries).`);
+  console.log(`[check_assets_binaries] OK (${files.length} indexed files checked, zero disallowed binaries).`);
 }
