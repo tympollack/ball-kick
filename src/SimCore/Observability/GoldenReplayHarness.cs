@@ -80,6 +80,16 @@ namespace BallKick.SimCore.Observability
                 room.RoundDurationSeconds,
                 materialsOverride);
 
+            var propsById = new Dictionary<string, PropDefinition>(StringComparer.Ordinal);
+            for (int i = 0; i < room.Props.Count; i++)
+            {
+                PropDefinition def = room.Props[i];
+                if (!string.IsNullOrEmpty(def.PropId))
+                {
+                    propsById[def.PropId] = def;
+                }
+            }
+
             var ledger = new DestructionLedgerReducer();
             var breakSequence = new List<string>();
             int nextInput = 0;
@@ -108,13 +118,17 @@ namespace BallKick.SimCore.Observability
                     {
                         continue;
                     }
+                    propsById.TryGetValue(se.PropId!, out PropDefinition? def);
+                    int baseCostCents = def != null
+                        ? def.ReplacementCostCents
+                        : se.CostDeltaCents / System.Math.Max(1, se.ComboMultiplier);
                     var breakEv = new PropBreakEvent(
                         runId: room.RoomId,
                         propInstanceId: se.PropId!,
                         propId: se.PropId!,
-                        label: se.PropId!,
-                        materialId: "prop",
-                        baseCostCents: se.CostDeltaCents,
+                        label: def != null ? def.Name : se.PropId!,
+                        materialId: def != null ? def.MaterialId : "prop",
+                        baseCostCents: baseCostCents,
                         causedByKickId: se.KickId,
                         chainDepth: se.ComboMultiplier > 0 ? se.ComboMultiplier - 1 : 0,
                         position: se.Position,

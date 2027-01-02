@@ -10,6 +10,7 @@ using BallKick.SimCore.Materials;
 using BallKick.SimCore.Math;
 using BallKick.SimCore.Observability;
 using BallKick.SimCore.Scoring;
+using BallKick.SimCore.Simulation;
 using BallKick.SimCore.Steps;
 using BallKick.SimCore.World;
 using Xunit;
@@ -231,6 +232,36 @@ namespace BallKick.SimCore.Tests
             Assert.False(diff.IsMatch);
             Assert.Contains(diff.Differences, d => d.Contains("total_damage_usd mismatch"));
             Assert.NotNull(drifted);
+        }
+
+        [Fact]
+        public void GoldenReplayHarness_MultiPropKick_UsesBaseReplacementCostWithoutDoubleMultiplier()
+        {
+            // Place two identical $100 props directly along +Z so one kick breaks both in sequence.
+            var room = new RoomDefinition(
+                roomId: "parity_two_prop",
+                displayName: "Parity Two Prop",
+                theme: "living_room",
+                seed: 42,
+                bounds: new RoomBounds(new SimVec3(-3f, 0f, -1f), new SimVec3(3f, 4f, 8f), "wood", "drywall"),
+                teePosition: new SimVec3(0f, 0.5f, 0f),
+                roundDurationSeconds: 30f,
+                par: new BallKick.SimCore.Trials.TrialParConfig(10f, 20f, 30f, 300, 200, 100),
+                props: new[]
+                {
+                    new PropDefinition("prop_a", "Prop A", "glass", new SimVec3(0f, 0.5f, 1.5f), new SimVec3(0.8f, 0.8f, 0.25f), 10_000, isBreakable: true),
+                    new PropDefinition("prop_b", "Prop B", "glass", new SimVec3(0f, 0.5f, 3.0f), new SimVec3(0.8f, 0.8f, 0.25f), 10_000, isBreakable: true),
+                });
+
+            var inputs = new[]
+            {
+                new GoldenReplayInput { Tick = 0, AimX = 0f, AimY = 0.08f, AimZ = 1f, Charge01 = 1f },
+            };
+
+            GoldenReplayResult res = GoldenReplayHarness.Run(room, inputs, totalTicks: 180);
+            Assert.Equal(2, res.PropsBroken);
+            // Prop 1: $100 * 1.0 = $100; Prop 2 (chainDepth 1): $100 * 1.5 = $150 -> $250 total (not $400 double-multiplied!).
+            Assert.Equal(250, res.TotalDamageUsd);
         }
     }
 }
